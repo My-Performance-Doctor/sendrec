@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sendrec/sendrec/internal/auth"
+	"github.com/sendrec/sendrec/internal/httputil"
 	"github.com/sendrec/sendrec/migrations"
 )
 
@@ -63,18 +64,28 @@ func readLegacyResponse(t *testing.T, w *httptest.ResponseRecorder, want int) MP
 }
 
 func renewLegacy(h *Handler, token string) *httptest.ResponseRecorder {
+	w, _ := renewWithFingerprint(h, token)
+	return w
+}
+
+func renewWithFingerprint(h *Handler, token string) (*httptest.ResponseRecorder, string) {
 	router := chi.NewRouter()
 	router.With(h.MPDPublicAccess).Get("/api/watch/{shareToken}/renew", h.RenewWatchMedia)
 	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/watch/"+token+"/renew", nil))
-	return w
+	r := httptest.NewRequest(http.MethodGet, "/api/watch/"+token+"/renew", nil)
+	ctx, fingerprint := httputil.CapturePathFingerprint(r.Context())
+	router.ServeHTTP(w, r.WithContext(ctx))
+	return w, *fingerprint
 }
 
 func checkRenewDenial(t *testing.T, h *Handler, token string) {
 	t.Helper()
-	w := renewLegacy(h, token)
+	w, fingerprint := renewWithFingerprint(h, token)
 	if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "videoUrl") {
 		t.Fatalf("renew returned %d, want 404 with no media: %s", w.Code, w.Body.String())
+	}
+	if fingerprint != "" {
+		t.Fatal("a denied renewal recorded a fingerprint")
 	}
 }
 
@@ -156,7 +167,11 @@ func TestMPDLegacyAdmissionAndRollback(t *testing.T) {
 		return count
 	}
 	eventsBefore := outboxCount()
-	w := renewLegacy(h, token)
+	w, fingerprint := renewWithFingerprint(h, token)
+	digest := sha256.Sum256([]byte(token))
+	if fingerprint != hex.EncodeToString(digest[:16]) {
+		t.Fatal("the admitted renewal did not produce the operator fingerprint")
+	}
 	var media struct {
 		Version    int    `json:"mediaVersion"`
 		Video      string `json:"videoUrl"`

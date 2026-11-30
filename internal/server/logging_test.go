@@ -2,12 +2,17 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/sendrec/sendrec/internal/httputil"
 )
 
 func TestSlogMiddleware_LogsRequest(t *testing.T) {
@@ -116,6 +121,62 @@ func TestLoggedPathRedactsPublicShareTokens(t *testing.T) {
 	} {
 		if got := loggedPath(c.path); got != c.want {
 			t.Errorf("loggedPath(%q) = %q, want %q", c.path, got, c.want)
+		}
+	}
+}
+
+func TestServingLogFingerprintsOnlyAdmittedLegacyRenewals(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	first, second := "QeT8A7UjRmu7A7GPlOxwgg", "Gg7fJuRDSFmyg-s0WOoZzQ"
+	ordinary := "abcdefghijklmnop"
+	older := "ABCDEFGHIJKLMNOPqrstuv"
+	router := chi.NewRouter()
+	router.Use(slogMiddleware)
+	router.Get("/api/watch/{token}/renew", func(w http.ResponseWriter, r *http.Request) {
+		token := chi.URLParam(r, "token")
+		if token == first || token == second {
+			httputil.RecordLegacyRenewal(r.Context(), token)
+		}
+		w.WriteHeader(200)
+	})
+
+	var fingerprints []string
+	for _, target := range []string{
+		"/api/watch/" + first + "/renew", "/api/watch/" + first + "/renew?unused=" + first,
+		"/api/watch/" + second + "/renew", "/api/watch/" + ordinary + "/renew",
+		"/api/watch/" + older + "/renew", "/watch/" + first, "/api/watch/" + first + "/verify",
+	} {
+		buf.Reset()
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", target, nil))
+		var entry struct {
+			Path        string `json:"path"`
+			Fingerprint string `json:"path_fingerprint"`
+		}
+		if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(entry.Path, "{redacted}") {
+			t.Fatal("the serving log did not keep path redaction")
+		}
+		for _, token := range []string{first, second, ordinary, older} {
+			if bytes.Contains(buf.Bytes(), []byte(token)) {
+				t.Fatal("the serving log contains the raw token")
+			}
+		}
+		fingerprints = append(fingerprints, entry.Fingerprint)
+	}
+	want := sha256.Sum256([]byte(first))
+	if fingerprints[0] != hex.EncodeToString(want[:16]) || fingerprints[1] != fingerprints[0] ||
+		fingerprints[2] == "" || fingerprints[2] == fingerprints[0] {
+		t.Fatalf("unexpected legacy fingerprints %v", fingerprints[:3])
+	}
+	for _, value := range fingerprints[3:] {
+		if value != "" {
+			t.Fatal("a non-legacy renewal or non-renewal path logged a fingerprint")
 		}
 	}
 }
