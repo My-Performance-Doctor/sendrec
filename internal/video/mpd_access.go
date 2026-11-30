@@ -215,6 +215,9 @@ func (h *Handler) RenewWatchMedia(w http.ResponseWriter, r *http.Request) {
 	if !managedShare(r.Context(), token) && !h.enforceWatchAccess(w, r, token, password, email) {
 		return
 	}
+	if legacyLinkRequest(r.Context()) {
+		httputil.RecordLegacyRenewal(r.Context(), token)
+	}
 	url, err := h.storage.GenerateDownloadURL(r.Context(), file, 5*time.Minute)
 	if err != nil {
 		httputil.WriteError(w, 503, "media unavailable")
