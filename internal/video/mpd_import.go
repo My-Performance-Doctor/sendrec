@@ -208,8 +208,8 @@ func (i *MPDImporter) create(ctx context.Context, req importRequest, key string,
 		Scan(&res.VideoID, &res.MediaVersion); err != nil {
 		return importResponse{}, err
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO mpd_vimeo_imports (vimeo_video_id, video_id) VALUES ($1, $2)
-		ON CONFLICT (vimeo_video_id) DO NOTHING`, req.VimeoVideoID, res.VideoID)
+	tag, err := tx.Exec(ctx, `INSERT INTO mpd_vimeo_imports (vimeo_video_id, video_id, imported_media_version) VALUES ($1, $2, $3)
+		ON CONFLICT (vimeo_video_id) DO NOTHING`, req.VimeoVideoID, res.VideoID, res.MediaVersion)
 	if err != nil {
 		return importResponse{}, err
 	}

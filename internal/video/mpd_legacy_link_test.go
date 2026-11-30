@@ -111,6 +111,7 @@ func TestMPDLegacyAdmissionAndRollback(t *testing.T) {
 	mustExec(t, db, `UPDATE videos SET share_password=NULL WHERE id=$1`, id)
 
 	// An ambiguous older publish cannot land after a newer rollback acknowledges an unpublished row.
+	revoke.SourcePrivacy = "private"
 	readLegacyResponse(t, legacyRequest(a, id, revoke, "2", "early-revoke", syntheticLegacyOperator), 200)
 	readLegacyResponse(t, legacyRequest(a, id, publish, "1", "publish", syntheticLegacyOperator), 409)
 	checkRenewDenial(t, h, original)
@@ -243,6 +244,9 @@ func TestMPDLegacyRenewalDenials(t *testing.T) {
 				next := legacyInput(a, true)
 				next.MediaVersion = 2
 				readLegacyResponse(t, legacyRequest(a, id, next, "2", "new-version", syntheticLegacyOperator), 409)
+				revoke := legacyInput(a, false)
+				revoke.MediaVersion, revoke.SourcePrivacy = 2, ""
+				readLegacyResponse(t, legacyRequest(a, id, revoke, "2", "revoke-new-version", syntheticLegacyOperator), 200)
 			}
 		})
 	}

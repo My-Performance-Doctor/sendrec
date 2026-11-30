@@ -56,6 +56,7 @@ type MPDMetadata struct {
 	// Omitted for password-required recordings so existing consumers keep their wire format.
 	AccessMode          string `json:"accessMode,omitempty"`
 	recipientLinkClosed bool
+	legacyWasPublished  bool
 	// Only on the metadata read, and only while ProcessingProgress is on;
 	// stored mutation receipts never carry it.
 	Processing *MPDProcessing `json:"processing,omitempty"`
@@ -113,6 +114,7 @@ func (a *MPDAdapter) metadata(ctx context.Context, db database.DBTX, id string) 
 		m.AccessMode = legacyLinkOnly
 	}
 	m.recipientLinkClosed = managedLinkBlocked(mode, m.PasswordProtected, currentLegacy)
+	m.legacyWasPublished = mode == legacyLinkOnly && m.Published
 	if mode == legacyLinkOnly && m.recipientLinkClosed {
 		m.Published = false
 		m.PublishedAt = nil
@@ -251,7 +253,8 @@ func (a *MPDAdapter) mutate(w http.ResponseWriter, r *http.Request, operation st
 		request.VimeoVideoID != "" || request.SourcePrivacy != ""
 	if legacy {
 		if operation != "publication" || request.AccessMode != legacyLinkOnly || request.Password != nil ||
-			request.OwnerStaffID == "" || request.TenantID == "" || request.VimeoVideoID == "" || request.SourcePrivacy != "unlisted" {
+			request.OwnerStaffID == "" || request.TenantID == "" || request.VimeoVideoID == "" ||
+			*request.Published && request.SourcePrivacy != "unlisted" {
 			httputil.WriteError(w, 400, "invalid legacy publication")
 			return
 		}
@@ -262,6 +265,9 @@ func (a *MPDAdapter) mutate(w http.ResponseWriter, r *http.Request, operation st
 		}
 		request.OwnerStaffID = strings.ToLower(request.OwnerStaffID)
 		request.TenantID = strings.ToLower(request.TenantID)
+		if !*request.Published {
+			request.SourcePrivacy = ""
+		}
 	}
 	body, _ := json.Marshal(request)
 	a.fenced(w, r, operation, request.MediaVersion, body, func(ctx context.Context, tx pgx.Tx, id string, media int) (any, error) {
@@ -312,13 +318,14 @@ func publishManaged(ctx context.Context, tx pgx.Tx, id string, expectedVersion i
 func (a *MPDAdapter) legacyPublication(ctx context.Context, tx pgx.Tx, id string, req mpdAccessMutation) (MPDMetadata, error) {
 	var matches, eligible, published, admitted, current bool
 	err := tx.QueryRow(ctx, `SELECT s.owner_staff_id::text=$2 AND s.tenant_id::text=$3 AND v.media_version=$4
-		 AND EXISTS (SELECT 1 FROM mpd_vimeo_imports i WHERE i.video_id=v.id AND i.vimeo_video_id=$5 AND i.imported_media_version=$4)
+		 AND EXISTS (SELECT 1 FROM mpd_vimeo_imports i WHERE i.video_id=v.id AND i.vimeo_video_id=$5
+		     AND (NOT $6 OR i.imported_media_version=$4))
 		 AND EXISTS (SELECT 1 FROM mpd_managed_workspaces w WHERE w.organization_id=v.organization_id AND w.tenant_id=s.tenant_id),
 		 v.status='ready' AND v.share_password IS NULL AND NOT v.email_gate_enabled
 		 AND (v.share_expires_at IS NULL OR v.share_expires_at>now()),
 		 s.published,s.access_mode='legacy_link_only',EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=v.id)
 		FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.id=$1`,
-		id, req.OwnerStaffID, req.TenantID, req.MediaVersion, req.VimeoVideoID).Scan(&matches, &eligible, &published, &admitted, &current)
+		id, req.OwnerStaffID, req.TenantID, req.MediaVersion, req.VimeoVideoID, *req.Published).Scan(&matches, &eligible, &published, &admitted, &current)
 	if err != nil {
 		return MPDMetadata{}, err
 	}

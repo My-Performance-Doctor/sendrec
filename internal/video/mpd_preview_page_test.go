@@ -169,6 +169,10 @@ func TestPreviewLinkStateFollowsThePatientGate(t *testing.T) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
+	expiredLegacy := MPDMetadata{recipientLinkClosed: true, legacyWasPublished: true}
+	if got := previewLinkState(expiredLegacy, &past, false, now); got != "The patient link has expired" {
+		t.Fatalf("expired legacy link state = %q", got)
+	}
 }
 
 // SendRec's own staff endpoints refuse a deleted or unknown recording with their own 403, not the

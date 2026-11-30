@@ -270,7 +270,7 @@ func recordedLabel(at time.Time, zone *time.Location) string {
 // or may have been taken down: publication clears published_at and keeps no history, so it does not
 // say "yet".
 func previewLinkState(metadata MPDMetadata, expires *time.Time, emailGate bool, now time.Time) string {
-	switch patientLinkClosed(metadata.Published, nil, expires, now) {
+	switch patientLinkClosed(metadata.Published || metadata.legacyWasPublished, nil, expires, now) {
 	case linkUnpublished:
 		return "Patients can't open the link"
 	case linkExpired:

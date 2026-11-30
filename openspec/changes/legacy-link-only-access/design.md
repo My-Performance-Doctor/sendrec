@@ -6,7 +6,7 @@ Send `published`, `mediaVersion`, `accessMode: "legacy_link_only"`, `ownerStaffI
 
 The ordinary publication response and `GET /api/integrations/mpd/videos/{videoId}/` expose `accessMode: "legacy_link_only"` only for a current grant. Attach and switch require that explicit value, `passwordProtected: false`, ready and published status, and the exact recording, owner, tenant, media version, and provider links. Omitted or explicit `accessMode: "password_required"` uses the ordinary password-required contract and the same receipt identity. Upgrade mpd-api before enabling the deployment binding or admitting any links. Keep the mode visible for admitted rows when the operator credential is later removed.
 
-The same fenced operator payload with `published: false` revokes the grant, clears both response links, and invalidates the token. A retry uses the same key. An exact unpublished import also acknowledges revoke and advances the fence past an older publish that may still be in flight. Use a newer work version and its own effect key for revoke. Re-publication uses a new effect key and gets a fresh token. Ordinary revoke also invalidates a legacy link.
+The same fenced operator payload with `published: false` revokes the grant. Revocation accepts changed or missing source privacy evidence and checks the exact current version and original import mapping. It clears both response links and invalidates the token. A retry uses the same key. An exact unpublished import also acknowledges revoke and advances the fence past an older publish that may still be in flight. Use a newer work version and its own effect key for revoke. Re-publication uses a new effect key and gets a fresh token. Ordinary revoke also invalidates a legacy link.
 
 ## Renewal and failure
 
@@ -34,3 +34,5 @@ The private import view also scopes `internal/video/playlist_shared.go`, `intern
 When a legacy grant expires, metadata reports it as closed. Resetting the expiry after that deadline retires its token. Admit it again through the fenced operator path if the same media still qualifies.
 
 The recipient gate marks admitted requests so `internal/video/view.go` and `internal/video/comment.go` keep legacy bearer links out of view and comment notifications. The ready webhook also excludes hidden imports in `internal/video/video_helpers.go`. The trusted MPD playback event still records the scoped playback facts.
+
+The same privacy guard applies to CTA and milestone webhook delivery in `internal/video/video_analytics.go`.
