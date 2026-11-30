@@ -13,6 +13,8 @@ import (
 
 func TestMPDPlaybackClassificationMatchesPersistedScope(t *testing.T) {
 	db, h, a, id, share := seedManagedAdapter(t)
+	const passwordHash = "synthetic-hash"
+	mustExec(t, db, `UPDATE videos SET share_password=$2 WHERE id=$1`, id, passwordHash)
 	mustExec(t, db, `UPDATE mpd_video_state SET published=true WHERE video_id=$1`, id)
 	for _, tc := range []struct {
 		name      string
@@ -27,6 +29,7 @@ func TestMPDPlaybackClassificationMatchesPersistedScope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := withURLParam(httptest.NewRequest("POST", "/api/watch/"+share+"/playback-session", nil), "shareToken", share)
+			req.AddCookie(&http.Cookie{Name: watchCookieName(share), Value: signWatchCookie(h.hmacSecret, share, passwordHash)})
 			w := httptest.NewRecorder()
 			h.MPDPublicAccess(h.MPDPlaybackAccess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.MPDPlaybackSession(w, r, tc.principal) }))).ServeHTTP(w, req)
 			if w.Code != 201 {

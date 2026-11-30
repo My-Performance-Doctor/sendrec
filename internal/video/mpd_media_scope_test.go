@@ -64,6 +64,7 @@ func TestMPDMediaScopePersistsWithoutFeatureFlags(t *testing.T) {
 			t.Fatalf("disposition %s expiry %s", c.key, got)
 		}
 	}
+	mustExec(t, db, `UPDATE videos SET share_password='synthetic-hash' WHERE id=$1`, id)
 	mustExec(t, db, `UPDATE mpd_video_state SET published=true WHERE video_id=$1`, id)
 	// No enabled MPD handler/config is needed for persisted public policy.
 	for _, token := range []string{share, "legacy-token"} {

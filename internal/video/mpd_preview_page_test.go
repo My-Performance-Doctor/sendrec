@@ -183,7 +183,7 @@ func TestStaffEndpointsRefuseAGoneRecordingAsBefore(t *testing.T) {
 		{"create preview", http.MethodPost, "preview unavailable", mpd.Capabilities{Read: true}, func(m *MPDMedia) http.HandlerFunc { return m.CreatePreview }},
 		{"publish", http.MethodPut, "publication denied", mpd.Capabilities{ManageWorkspace: true}, func(m *MPDMedia) http.HandlerFunc { return m.Publish }},
 	}
-	metadataColumns := []string{"video_id", "owner_staff_id", "tenant_id", "media_version", "status", "published", "published_at", "password_protected", "share_token"}
+	metadataColumns := []string{"video_id", "owner_staff_id", "tenant_id", "media_version", "status", "published", "published_at", "password_protected", "share_token", "access_mode"}
 	for _, endpoint := range endpoints {
 		for _, gone := range []string{"unknown", "deleted", "no capability"} {
 			t.Run(endpoint.name+"/"+gone, func(t *testing.T) {
@@ -198,7 +198,7 @@ func TestStaffEndpointsRefuseAGoneRecordingAsBefore(t *testing.T) {
 					mock.ExpectQuery("FROM mpd_video_state").WithArgs(pgxmock.AnyArg(), pgxmock.AnyArg(), pgxmock.AnyArg()).WillReturnError(pgx.ErrNoRows)
 				case "deleted":
 					mock.ExpectQuery("FROM mpd_video_state").WithArgs(pgxmock.AnyArg(), pgxmock.AnyArg(), pgxmock.AnyArg()).WillReturnRows(pgxmock.NewRows(metadataColumns).
-						AddRow("synthetic-video", "synthetic-staff", "synthetic-tenant", 1, "deleted", false, (*time.Time)(nil), false, ""))
+						AddRow("synthetic-video", "synthetic-staff", "synthetic-tenant", 1, "deleted", false, (*time.Time)(nil), false, "", ""))
 				default:
 					// No query is expected: the capability is checked first.
 					caps = mpd.Capabilities{}

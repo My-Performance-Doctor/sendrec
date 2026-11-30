@@ -325,6 +325,17 @@ class SendRecStackTest {
     assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdImportOwnerUserId", "11111111-2222-4333-8444-555555555555")));
   }
 
+  @Test void legacyPublicationNeedsAnExplicitOperatorSecretBinding() {
+    Map<String, Object> context = activation("https://staff.example.test");
+    String off = Template.fromStack(stack(context)).findResources("AWS::ECS::TaskDefinition").toString();
+    assertFalse(off.contains("MPD_LEGACY_PUBLICATION_TOKEN_HASHES"));
+    context.put("mpdLegacyPublication", true);
+    String on = Template.fromStack(stack(context)).findResources("AWS::ECS::TaskDefinition").toString();
+    assertTrue(on.contains("Name=MPD_LEGACY_PUBLICATION_TOKEN_HASHES"));
+    assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdLegacyPublication", true)));
+    assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdLegacyPublication", "yes")));
+  }
+
   // An active deploy must state processing progress, so leaving it out can neither turn it off
   // nor change the application task definition by accident.
   @Test void processingProgressIsARequiredDeploySetting() {

@@ -273,8 +273,8 @@ func assertManagedLinkUnavailable(t *testing.T, published bool, deleted, expires
 	const shareToken = "unavailable1"
 	expectState := func() {
 		mock.ExpectQuery(`SELECT s.published,s.deleted_at`).WithArgs(shareToken).WillReturnRows(
-			pgxmock.NewRows([]string{"published", "deleted_at", "share_password", "email_gate_enabled", "share_expires_at"}).
-				AddRow(published, deleted, (*string)(nil), false, expires))
+			pgxmock.NewRows([]string{"published", "deleted_at", "share_password", "email_gate_enabled", "share_expires_at", "access_mode", "current_legacy"}).
+				AddRow(published, deleted, (*string)(nil), false, expires, "password_required", false))
 	}
 	router := chi.NewRouter()
 	router.With(handler.MPDPublicAccess).Get("/watch/{shareToken}", func(http.ResponseWriter, *http.Request) { t.Error("an unavailable link was served") })
