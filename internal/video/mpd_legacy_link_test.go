@@ -87,6 +87,7 @@ func TestMPDLegacyAdmissionAndRollback(t *testing.T) {
 		want   int
 	}{
 		{"unknown mode", func(r *mpdAccessMutation) { r.AccessMode = "link_only" }, 400},
+		{"protected mode carrying legacy proof", func(r *mpdAccessMutation) { r.AccessMode = passwordRequired }, 400},
 		{"password or unknown privacy", func(r *mpdAccessMutation) { r.SourcePrivacy = "password" }, 400},
 		{"empty privacy", func(r *mpdAccessMutation) { r.SourcePrivacy = "" }, 400},
 		{"wrong owner", func(r *mpdAccessMutation) { r.OwnerStaffID = a.cfg.TenantID }, 409},
@@ -279,5 +280,35 @@ func TestMPDLegacyImportIsHiddenFromListAndSearch(t *testing.T) {
 		if w.Code != 200 || strings.TrimSpace(w.Body.String()) != "[]" {
 			t.Fatalf("list exposed the import: %d %s", w.Code, w.Body.String())
 		}
+	}
+
+	dashboard := httptest.NewRecorder()
+	h.AnalyticsDashboard(dashboard, httptest.NewRequest(http.MethodGet, "/api/analytics/dashboard", nil).WithContext(ctx))
+	var result dashboardResponse
+	if dashboard.Code != 200 || json.Unmarshal(dashboard.Body.Bytes(), &result) != nil || len(result.TopVideos) != 0 {
+		t.Fatalf("dashboard exposed the import: %d %s", dashboard.Code, dashboard.Body.String())
+	}
+
+	playlist := mustID(t, db, `INSERT INTO playlists(user_id,title,share_token,is_shared)
+		VALUES($1,'Synthetic playlist','synthetic-playlist',true) RETURNING id`, owner)
+	other := mustID(t, db, `INSERT INTO videos(user_id,organization_id,title,file_key,share_token,status,share_password)
+		VALUES($1,$2,'Protected control','synthetic.mp4','synthetic-protected','ready','synthetic-hash') RETURNING id`, owner, a.cfg.WorkspaceID)
+	mustExec(t, db, `UPDATE mpd_video_state SET published=true WHERE video_id=$1`, other)
+	mustExec(t, db, `INSERT INTO playlist_videos(playlist_id,video_id,position) VALUES($1,$2,0),($1,$3,1)`, playlist, other, id)
+	router := chi.NewRouter()
+	router.With(h.MPDPublicAccess).Get("/watch/playlist/{shareToken}", func(w http.ResponseWriter, r *http.Request) {
+		videos, err := h.loadPlaylistVideos(r.Context(), playlist)
+		if err != nil || len(videos) != 1 || videos[0].ID != other {
+			t.Fatalf("playlist did not keep only the protected control: items=%v err=%v", videos, err)
+		}
+		w.WriteHeader(204)
+	})
+	req := httptest.NewRequest(http.MethodGet, "/watch/playlist/synthetic-playlist", nil)
+	req.AddCookie(&http.Cookie{Name: watchCookieName("synthetic-protected"),
+		Value: signWatchCookie(h.hmacSecret, "synthetic-protected", "synthetic-hash")})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != 204 {
+		t.Fatalf("hidden recording blocked the rest of the playlist: %d %s", w.Code, w.Body.String())
 	}
 }

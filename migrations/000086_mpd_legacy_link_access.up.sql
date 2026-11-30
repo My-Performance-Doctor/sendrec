@@ -17,6 +17,10 @@ ALTER TABLE mpd_video_state
 ALTER TABLE mpd_vimeo_imports
  ADD COLUMN imported_media_version integer NOT NULL DEFAULT 1 CHECK (imported_media_version>0);
 
+-- A passwordless import is accessible only through its own approved link.
+CREATE VIEW mpd_hidden_vimeo_imports AS
+ SELECT i.video_id FROM mpd_vimeo_imports i JOIN videos v ON v.id=i.video_id WHERE v.share_password IS NULL;
+
 -- A read must match the original admission against the live recording. Public
 -- requests carry only the token; the caller cannot supply a scope or a version.
 CREATE VIEW mpd_current_legacy_links AS

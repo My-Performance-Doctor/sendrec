@@ -277,7 +277,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		      WHERE pv.video_id = v.id), '[]'::json) AS playlists_json
 		 FROM videos v
 		 WHERE v.status != 'deleted'
-		   AND NOT EXISTS (SELECT 1 FROM mpd_vimeo_imports i WHERE i.video_id=v.id AND v.share_password IS NULL)`
+		   AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=v.id)`
 
 	_, managedRequest := mpd.PrincipalFromContext(r.Context())
 	if managedRequest {

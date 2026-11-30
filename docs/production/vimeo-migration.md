@@ -44,15 +44,16 @@ mpd-api needs a matching change that attaches each imported video to its existin
 
 Transcripts: whole-library transcription on two tasks would take a long time over hours of video. The recommended default is to import without transcripts and add captions later for videos staff ask for. Decide once the inventory gives total hours.
 
-Passwords: SendRec refuses to publish a managed video without one (`MPD_REQUIRE_PASSWORD=true`). Where a video already has a link password, the same one is set on SendRec, so patients who know it can still watch. Where it has none, a new one is generated and staff send it with the new link.
+Keep the existing password for protected Vimeo links. For the approved legacy cohort, the operator can request `legacy_link_only` with positive Vimeo `unlisted` evidence and the exact import binding. Hold sources with missing or different privacy evidence. Use the operator contract in OpenSpec `legacy-link-only-access` after the matching mpd-api code is deployed. Ordinary SendRec publication requires a password.
 
 ## 4. Check every link and password
 
 Before any link switches, an automated check runs over every imported video:
 
-- the watch page refuses access without the password and with a wrong one, and accepts the right one;
+- for a protected recording, the watch page refuses a missing or wrong password and accepts the right one;
+- for an admitted legacy recording, renew without opening the watch page, check the exact media version, and confirm the verifier creates no view or event;
 - the media answers a range request with 206, and its duration matches the manifest within a second;
-- the embed URL loads under the same password rules;
+- the embed URL follows the same recording access policy;
 - captions return a non-empty VTT where a transcript was made;
 - the SendRec video belongs to the managed workspace and is attached to the right report.
 

@@ -134,12 +134,12 @@ func (h *Handler) ListPlaylists(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.db.Query(r.Context(),
 		`SELECT p.id, p.title, p.description, p.is_shared, p.share_token, p.position, p.created_at, p.updated_at,
-		        (SELECT COUNT(*) FROM playlist_videos pv JOIN videos listed ON listed.id=pv.video_id WHERE pv.playlist_id = p.id
-		         AND NOT EXISTS (SELECT 1 FROM mpd_vimeo_imports i WHERE i.video_id=listed.id AND listed.share_password IS NULL)) AS video_count,
+		        (SELECT COUNT(*) FROM playlist_videos pv WHERE pv.playlist_id = p.id
+		         AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=pv.video_id)) AS video_count,
 		        (SELECT v.share_token FROM playlist_videos pv2
 		         JOIN videos v ON v.id = pv2.video_id
 		         WHERE pv2.playlist_id = p.id AND v.thumbnail_key IS NOT NULL AND v.thumbnail_key != ''
-		           AND NOT EXISTS (SELECT 1 FROM mpd_vimeo_imports i WHERE i.video_id=v.id AND v.share_password IS NULL)
+		           AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=v.id)
 		         ORDER BY pv2.position, v.created_at LIMIT 1) AS thumb_share_token
 		 FROM playlists p
 		 WHERE ($1::uuid IS NULL AND p.user_id = $2 AND p.organization_id IS NULL)
@@ -216,7 +216,7 @@ func (h *Handler) GetPlaylist(w http.ResponseWriter, r *http.Request) {
 		 FROM playlist_videos pv
 		 JOIN videos v ON v.id = pv.video_id AND v.status != 'deleted'
 		 WHERE pv.playlist_id = $1
-		   AND NOT EXISTS (SELECT 1 FROM mpd_vimeo_imports i WHERE i.video_id=v.id AND v.share_password IS NULL)
+		   AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=v.id)
 		 ORDER BY pv.position, v.created_at`,
 		playlistID,
 	)

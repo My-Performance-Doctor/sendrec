@@ -276,7 +276,7 @@ func previewLinkState(metadata MPDMetadata, expires *time.Time, emailGate bool, 
 	case linkExpired:
 		return "The patient link has expired"
 	}
-	if managedLinkBlocked(metadata.accessMode, metadata.PasswordProtected, metadata.AccessMode == legacyLinkOnly) {
+	if metadata.recipientLinkClosed {
 		return "Patients can't open the link"
 	}
 	text := "Patients can open the link"
@@ -404,7 +404,11 @@ func (m *MPDMedia) Publish(w http.ResponseWriter, r *http.Request) {
 	err = tx.QueryRow(r.Context(), `SELECT s.media_version,v.share_password IS NOT NULL,v.status='ready',s.access_mode='legacy_link_only'
 		FROM mpd_video_state s JOIN videos v ON v.id=s.video_id WHERE s.video_id=$1 AND s.deleted_at IS NULL FOR UPDATE OF s,v`, id).
 		Scan(&version, &protected, &ready, &admitted)
-	if err != nil || version != input.MediaVersion || input.Published && (!ready || admitted || !protected) {
+	if err == nil && version == input.MediaVersion && input.Published && admitted {
+		httputil.WriteError(w, 409, "legacy link changes require the migration operator")
+		return
+	}
+	if err != nil || version != input.MediaVersion || input.Published && (!ready || !protected) {
 		httputil.WriteError(w, 409, "set a password and wait for processing before publishing")
 		return
 	}

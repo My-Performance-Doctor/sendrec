@@ -89,6 +89,10 @@ func TestMPDAdapterWorkFenceAndImmutableReceipt(t *testing.T) {
 	if want := a.h.baseURL + "/" + share; *metadata.WatchURL != want {
 		t.Fatalf("watchUrl %q, want the short link %q", *metadata.WatchURL, want)
 	}
+	w = adapterRequest(a, id, "publication", `{"mediaVersion":1,"published":true,"accessMode":"password_required"}`, "31", "publish")
+	if w.Code != 200 || strings.Contains(w.Body.String(), "accessMode") {
+		t.Fatalf("explicit default did not replay the ordinary receipt: %d %s", w.Code, w.Body.String())
+	}
 	// Current receipt replay must return the original response without publishing again.
 	w = adapterRequest(a, id, "publication", `{"mediaVersion":1,"published":false}`, "32", "unpublish")
 	if w.Code != 200 {

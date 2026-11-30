@@ -5,6 +5,7 @@ DROP TRIGGER mpd_retire_legacy_link_trigger ON mpd_video_state;
 DROP FUNCTION mpd_retire_legacy_link();
 DROP FUNCTION mpd_new_legacy_share_token();
 DROP VIEW mpd_current_legacy_links;
+DROP VIEW mpd_hidden_vimeo_imports;
 ALTER TABLE mpd_vimeo_imports DROP COLUMN imported_media_version;
 ALTER TABLE mpd_video_state
  DROP CONSTRAINT mpd_access_binding,

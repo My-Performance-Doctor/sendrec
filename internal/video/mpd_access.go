@@ -30,7 +30,8 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 		if strings.Contains(r.URL.Path, "/playlist/") {
 			rows, err := h.db.Query(r.Context(), `SELECT v.share_token,s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at,s.access_mode
 				FROM playlists p JOIN playlist_videos pv ON pv.playlist_id=p.id JOIN videos v ON v.id=pv.video_id
-				JOIN mpd_video_state s ON s.video_id=v.id WHERE p.share_token=$1`, token)
+				JOIN mpd_video_state s ON s.video_id=v.id WHERE p.share_token=$1
+				AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=v.id)`, token)
 			if err != nil {
 				httputil.WriteError(w, 503, "access unavailable")
 				return
@@ -70,7 +71,8 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 			var mode string
 			var currentLegacy bool
 			err := h.db.QueryRow(r.Context(), `SELECT s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at,
-				s.access_mode,EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=v.id)
+				s.access_mode,CASE WHEN s.access_mode='legacy_link_only'
+				THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=v.id) ELSE false END
 				FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.share_token=$1`, token).
 				Scan(&published, &deleted, &password, &email, &expires, &mode, &currentLegacy)
 			if err != nil && err != pgx.ErrNoRows {

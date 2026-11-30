@@ -811,7 +811,7 @@ func TestEditDeadlinesGrowWithTheRecording(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer mock.Close()
-			mock.ExpectQuery(`SELECT duration, file_key, share_token, status, content_type, user_id FROM videos`).
+			mock.ExpectQuery(`SELECT duration, file_key, CASE WHEN.*status, content_type, user_id FROM videos`).
 				WithArgs(videoID, testUserID).
 				WillReturnRows(pgxmock.NewRows([]string{"duration", "file_key", "share_token", "status", "content_type", "user_id"}).
 					AddRow(600, fileKey, "abc123defghi", "ready", "video/mp4", testUserID))

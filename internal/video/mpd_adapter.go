@@ -54,8 +54,8 @@ type MPDMetadata struct {
 	WatchURL          *string    `json:"watchUrl"`
 	EmbedURL          *string    `json:"embedUrl"`
 	// Omitted for password-required recordings so existing consumers keep their wire format.
-	AccessMode string `json:"accessMode,omitempty"`
-	accessMode string
+	AccessMode          string `json:"accessMode,omitempty"`
+	recipientLinkClosed bool
 	// Only on the metadata read, and only while ProcessingProgress is on;
 	// stored mutation receipts never carry it.
 	Processing *MPDProcessing `json:"processing,omitempty"`
@@ -99,20 +99,21 @@ func (a *MPDAdapter) Authenticate(next http.Handler) http.Handler {
 }
 func (a *MPDAdapter) metadata(ctx context.Context, db database.DBTX, id string) (MPDMetadata, error) {
 	var m MPDMetadata
-	var share string
+	var share, mode string
 	var currentLegacy bool
 	err := db.QueryRow(ctx, `SELECT s.video_id,s.owner_staff_id,s.tenant_id,s.media_version,
  CASE WHEN s.deleted_at IS NOT NULL THEN 'deleted' WHEN v.status='ready' THEN 'ready' ELSE 'processing' END,
  s.published,s.published_at,COALESCE(v.share_password IS NOT NULL,false),
- COALESCE(v.share_token,''),s.access_mode,l.video_id IS NOT NULL
+ COALESCE(v.share_token,''),s.access_mode,CASE WHEN s.access_mode='legacy_link_only'
+ THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=s.video_id) ELSE false END
  FROM mpd_video_state s LEFT JOIN videos v ON v.id=s.video_id
- LEFT JOIN mpd_current_legacy_links l ON l.video_id=s.video_id
  WHERE s.video_id=$1 AND s.tenant_id=$2 AND EXISTS(SELECT 1 FROM mpd_managed_workspaces w WHERE w.organization_id=$3 AND w.tenant_id=s.tenant_id) AND (v.organization_id=$3 OR s.deleted_at IS NOT NULL)`, id, a.cfg.TenantID, a.cfg.WorkspaceID).
-		Scan(&m.VideoID, &m.OwnerStaffID, &m.TenantID, &m.MediaVersion, &m.Status, &m.Published, &m.PublishedAt, &m.PasswordProtected, &share, &m.accessMode, &currentLegacy)
+		Scan(&m.VideoID, &m.OwnerStaffID, &m.TenantID, &m.MediaVersion, &m.Status, &m.Published, &m.PublishedAt, &m.PasswordProtected, &share, &mode, &currentLegacy)
 	if currentLegacy {
 		m.AccessMode = legacyLinkOnly
 	}
-	if err == nil && m.Published && m.Status != "deleted" && share != "" && !managedLinkBlocked(m.accessMode, m.PasswordProtected, currentLegacy) {
+	m.recipientLinkClosed = managedLinkBlocked(mode, m.PasswordProtected, currentLegacy)
+	if err == nil && m.Published && m.Status != "deleted" && share != "" && !m.recipientLinkClosed {
 		m.WatchURL, m.EmbedURL = a.links(share)
 	}
 	return m, err
@@ -141,7 +142,8 @@ func (a *MPDAdapter) currentLinks(ctx context.Context, db database.DBTX, id stri
 	var share string
 	var protected, currentLegacy bool
 	if err := db.QueryRow(ctx, `SELECT share_token,share_password IS NOT NULL,
-		EXISTS(SELECT 1 FROM mpd_current_legacy_links WHERE video_id=$1) FROM videos WHERE id=$1`, id).
+		CASE WHEN $2 THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links WHERE video_id=$1) ELSE false END
+		FROM videos WHERE id=$1`, id, m.AccessMode == legacyLinkOnly).
 		Scan(&share, &protected, &currentLegacy); err != nil {
 		return nil, err
 	}
@@ -209,7 +211,10 @@ func (a *MPDAdapter) Publication(w http.ResponseWriter, r *http.Request) {
 	a.mutate(w, r, "publication")
 }
 
-const legacyLinkOnly = "legacy_link_only"
+const (
+	legacyLinkOnly   = "legacy_link_only"
+	passwordRequired = "password_required"
+)
 
 type mpdAccessMutation struct {
 	MediaVersion  int     `json:"mediaVersion"`
@@ -233,6 +238,10 @@ func (a *MPDAdapter) mutate(w http.ResponseWriter, r *http.Request, operation st
 	if operation == "publication" && request.Published == nil || operation == "password" && request.Published != nil || request.Password != nil && (len(*request.Password) == 0 || len(*request.Password) > 72) {
 		httputil.WriteError(w, 400, "invalid mutation")
 		return
+	}
+	if operation == "publication" && request.AccessMode == passwordRequired {
+		// An explicit default and an omitted mode have the same receipt identity.
+		request.AccessMode = ""
 	}
 	legacy := request.AccessMode != "" || request.OwnerStaffID != "" || request.TenantID != "" ||
 		request.VimeoVideoID != "" || request.SourcePrivacy != ""
@@ -270,7 +279,10 @@ func (a *MPDAdapter) mutate(w http.ResponseWriter, r *http.Request, operation st
 			FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.id=$1`, id).Scan(&ready, &protected, &admitted); err != nil {
 			return nil, err
 		}
-		if *request.Published && (!ready || admitted || !protected) {
+		if *request.Published && admitted {
+			return nil, errMutationRefused{409, "legacy link changes require the migration operator"}
+		}
+		if *request.Published && (!ready || !protected) {
 			return nil, errMutationRefused{409, "recording must be ready and protected before publication"}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE mpd_video_state SET published=$2,published_at=CASE WHEN $2 THEN COALESCE(published_at,now()) ELSE NULL END WHERE video_id=$1`, id, *request.Published); err != nil {

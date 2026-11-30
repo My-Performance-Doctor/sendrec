@@ -164,7 +164,7 @@ func TestPreviewLinkStateFollowsThePatientGate(t *testing.T) {
 		{"published with code and email", true, true, "", "", nil, true, "Patients can open the link with their code after giving their email"},
 		{"expired", true, true, "", "", &past, true, "The patient link has expired"},
 	} {
-		got := previewLinkState(MPDMetadata{Published: c.published, PasswordProtected: c.password, accessMode: c.mode, AccessMode: c.grant}, c.expires, c.emailGate, now)
+		got := previewLinkState(MPDMetadata{Published: c.published, PasswordProtected: c.password, recipientLinkClosed: managedLinkBlocked(c.mode, c.password, c.grant == legacyLinkOnly)}, c.expires, c.emailGate, now)
 		if got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
