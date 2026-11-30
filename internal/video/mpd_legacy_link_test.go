@@ -81,6 +81,9 @@ func checkRenewDenial(t *testing.T, h *Handler, token string) {
 func TestMPDLegacyAdmissionAndRollback(t *testing.T) {
 	db, h, a, id, original := seedLegacyLink(t)
 	publish, revoke := legacyInput(a, true), legacyInput(a, false)
+	const owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	mustExec(t, db, `UPDATE mpd_video_state SET owner_staff_id=$2 WHERE video_id=$1`, id, owner)
+	publish.OwnerStaffID, revoke.OwnerStaffID = strings.ToUpper(owner), strings.ToUpper(owner)
 	for _, c := range []struct {
 		name   string
 		change func(*mpdAccessMutation)
@@ -114,7 +117,7 @@ func TestMPDLegacyAdmissionAndRollback(t *testing.T) {
 
 	first := readLegacyResponse(t, legacyRequest(a, id, publish, "3", "publish", syntheticLegacyOperator), 200)
 	if first.AccessMode != legacyLinkOnly || first.PasswordProtected || !first.Published || first.MediaVersion != 1 ||
-		first.OwnerStaffID != syntheticLegacyOwner || first.TenantID != a.cfg.TenantID || first.WatchURL == nil || first.EmbedURL == nil {
+		first.OwnerStaffID != owner || first.TenantID != a.cfg.TenantID || first.WatchURL == nil || first.EmbedURL == nil {
 		t.Fatalf("publication did not confirm the exact grant: %+v", first)
 	}
 	token := strings.TrimPrefix(*first.EmbedURL, h.baseURL+"/embed/")
@@ -122,6 +125,17 @@ func TestMPDLegacyAdmissionAndRollback(t *testing.T) {
 		t.Fatal("publication reused the import token")
 	}
 	checkRenewDenial(t, h, original)
+	page := withURLParam(httptest.NewRequest(http.MethodGet, "/watch/"+token, nil), "shareToken", token)
+	watch := httptest.NewRecorder()
+	h.MPDPublicAccess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !legacyLinkRequest(r.Context()) {
+			t.Error("legacy watch could send an ordinary email or webhook")
+		}
+		w.WriteHeader(204)
+	})).ServeHTTP(watch, page)
+	if watch.Code != 204 {
+		t.Fatalf("admitted watch did not reach the page handler: %d", watch.Code)
+	}
 	if m := metadataRead(a, id); m["accessMode"] != legacyLinkOnly || m["passwordProtected"] != false || m["watchUrl"] != *first.WatchURL {
 		t.Fatalf("metadata did not confirm publication: %v", m)
 	}
@@ -212,6 +226,9 @@ func TestMPDLegacyRenewalDenials(t *testing.T) {
 				if !exists(t, db, `SELECT 1 FROM videos WHERE id=$1 AND share_token=$2 AND share_expires_at<now()`, id, token) {
 					t.Fatal("expired fixture lost its token before expiry")
 				}
+				if m := metadataRead(a, id); m["published"] != false || m["watchUrl"] != nil || m["accessMode"] != nil {
+					t.Fatalf("expired grant appears published: %v", m)
+				}
 			}
 			checkRenewDenial(t, h, token)
 			if c.name == "expired" || c.name == "expired by staff" {
@@ -249,9 +266,29 @@ func TestMPDLegacySchemaRollbackRetiresActiveLink(t *testing.T) {
 	}
 }
 
+func TestMPDLegacyThumbnailCompletesAPendingPreReleaseUpload(t *testing.T) {
+	db, h, a, id, token := seedLegacyLink(t)
+	var owner string
+	if err := db.QueryRow(context.Background(), `SELECT user_id FROM videos WHERE id=$1`, id).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	oldKey := replacementFileKey(thumbnailFileKey(owner, token), ".jpg")
+	if err := recordReplacementAttempt(context.Background(), db, oldKey); err != nil {
+		t.Fatal(err)
+	}
+	h.storage = newMemStorage(map[string]string{oldKey: "synthetic jpeg"})
+	body, _ := json.Marshal(map[string]any{"thumbnailKey": oldKey, "mediaVersion": 1})
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
+	ctx := auth.ContextWithOrg(auth.ContextWithUserID(r.Context(), owner), a.cfg.WorkspaceID, "admin")
+	w := httptest.NewRecorder()
+	h.CompleteThumbnail(w, withURLParam(r.WithContext(ctx), "id", id))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("pre-release upload could not complete: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestMPDOrdinaryPublicationCannotGrantLegacyMode(t *testing.T) {
 	db, h, a, id, token := seedLegacyLink(t)
-	t.Setenv("MPD_REQUIRE_PASSWORD", "false")
 	w := adapterRequest(a, id, "publication", `{"mediaVersion":1,"published":true}`, "1", "ordinary")
 	readLegacyResponse(t, w, 409)
 	// An older binary with its guard off could already have set this flag.

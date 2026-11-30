@@ -113,6 +113,10 @@ func (a *MPDAdapter) metadata(ctx context.Context, db database.DBTX, id string) 
 		m.AccessMode = legacyLinkOnly
 	}
 	m.recipientLinkClosed = managedLinkBlocked(mode, m.PasswordProtected, currentLegacy)
+	if mode == legacyLinkOnly && m.recipientLinkClosed {
+		m.Published = false
+		m.PublishedAt = nil
+	}
 	if err == nil && m.Published && m.Status != "deleted" && share != "" && !m.recipientLinkClosed {
 		m.WatchURL, m.EmbedURL = a.links(share)
 	}
@@ -256,6 +260,8 @@ func (a *MPDAdapter) mutate(w http.ResponseWriter, r *http.Request, operation st
 			httputil.WriteError(w, 401, "operator credential required")
 			return
 		}
+		request.OwnerStaffID = strings.ToLower(request.OwnerStaffID)
+		request.TenantID = strings.ToLower(request.TenantID)
 	}
 	body, _ := json.Marshal(request)
 	a.fenced(w, r, operation, request.MediaVersion, body, func(ctx context.Context, tx pgx.Tx, id string, media int) (any, error) {
@@ -274,22 +280,33 @@ func (a *MPDAdapter) mutate(w http.ResponseWriter, r *http.Request, operation st
 		if legacy {
 			return a.legacyPublication(ctx, tx, id, request)
 		}
-		var ready, protected, admitted bool
-		if err := tx.QueryRow(ctx, `SELECT v.status='ready',v.share_password IS NOT NULL,s.access_mode='legacy_link_only'
-			FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.id=$1`, id).Scan(&ready, &protected, &admitted); err != nil {
-			return nil, err
-		}
-		if *request.Published && admitted {
-			return nil, errMutationRefused{409, "legacy link changes require the migration operator"}
-		}
-		if *request.Published && (!ready || !protected) {
-			return nil, errMutationRefused{409, "recording must be ready and protected before publication"}
-		}
-		if _, err := tx.Exec(ctx, `UPDATE mpd_video_state SET published=$2,published_at=CASE WHEN $2 THEN COALESCE(published_at,now()) ELSE NULL END WHERE video_id=$1`, id, *request.Published); err != nil {
+		if err := publishManaged(ctx, tx, id, media, *request.Published); err != nil {
 			return nil, err
 		}
 		return a.metadata(ctx, tx, id)
 	})
+}
+
+func publishManaged(ctx context.Context, tx pgx.Tx, id string, expectedVersion int, published bool) error {
+	var version int
+	var ready, protected, admitted bool
+	err := tx.QueryRow(ctx, `SELECT s.media_version,v.status='ready',v.share_password IS NOT NULL,s.access_mode='legacy_link_only'
+		FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.id=$1 AND s.deleted_at IS NULL FOR UPDATE OF s,v`, id).
+		Scan(&version, &ready, &protected, &admitted)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && version != expectedVersion {
+		return errMutationRefused{409, "stale recording work"}
+	}
+	if err != nil {
+		return err
+	}
+	if published && admitted {
+		return errMutationRefused{409, "legacy link changes require the migration operator"}
+	}
+	if published && (!ready || !protected) {
+		return errMutationRefused{409, "recording must be ready and protected before publication"}
+	}
+	_, err = tx.Exec(ctx, `UPDATE mpd_video_state SET published=$2,published_at=CASE WHEN $2 THEN COALESCE(published_at,now()) ELSE NULL END WHERE video_id=$1`, id, published)
+	return err
 }
 
 func (a *MPDAdapter) legacyPublication(ctx context.Context, tx pgx.Tx, id string, req mpdAccessMutation) (MPDMetadata, error) {

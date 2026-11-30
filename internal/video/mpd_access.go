@@ -27,8 +27,9 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 			return
 		}
 		managedTokens := map[string]bool{}
+		currentLegacy := false
 		if strings.Contains(r.URL.Path, "/playlist/") {
-			rows, err := h.db.Query(r.Context(), `SELECT v.share_token,s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at,s.access_mode
+			rows, err := h.db.Query(r.Context(), `SELECT v.share_token,s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at
 				FROM playlists p JOIN playlist_videos pv ON pv.playlist_id=p.id JOIN videos v ON v.id=pv.video_id
 				JOIN mpd_video_state s ON s.video_id=v.id WHERE p.share_token=$1
 				AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=v.id)`, token)
@@ -44,13 +45,12 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 				var password *string
 				var email bool
 				var expires *time.Time
-				var mode string
-				if rows.Scan(&share, &published, &deleted, &password, &email, &expires, &mode) != nil {
+				if rows.Scan(&share, &published, &deleted, &password, &email, &expires) != nil {
 					httputil.WriteError(w, 503, "access unavailable")
 					return
 				}
 				managedTokens[share] = true
-				if managedLinkBlocked(mode, password != nil, false) || patientLinkClosed(published, deleted, expires, time.Now()) != "" {
+				if password == nil || patientLinkClosed(published, deleted, expires, time.Now()) != "" {
 					httputil.WriteError(w, 403, "a playlist recording requires individual access")
 					return
 				}
@@ -69,7 +69,6 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 			var email bool
 			var expires *time.Time
 			var mode string
-			var currentLegacy bool
 			err := h.db.QueryRow(r.Context(), `SELECT s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at,
 				s.access_mode,CASE WHEN s.access_mode='legacy_link_only'
 				THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=v.id) ELSE false END
@@ -102,7 +101,11 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 				}
 			}
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), mpdManagedTokensKey{}, managedTokens)))
+		ctx := context.WithValue(r.Context(), mpdManagedTokensKey{}, managedTokens)
+		if currentLegacy {
+			ctx = context.WithValue(ctx, legacyLinkRequestKey{}, true)
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -136,6 +139,12 @@ func patientLinkClosed(published bool, deleted, expires *time.Time, now time.Tim
 
 type mpdManagedTokensKey struct{}
 type mpdKnownObjectsKey struct{}
+type legacyLinkRequestKey struct{}
+
+func legacyLinkRequest(ctx context.Context) bool {
+	legacy, _ := ctx.Value(legacyLinkRequestKey{}).(bool)
+	return legacy
+}
 
 func managedShare(ctx context.Context, token string) bool {
 	tokens, _ := ctx.Value(mpdManagedTokensKey{}).(map[string]bool)

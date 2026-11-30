@@ -399,20 +399,12 @@ func (m *MPDMedia) Publish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
-	var version int
-	var protected, ready, admitted bool
-	err = tx.QueryRow(r.Context(), `SELECT s.media_version,v.share_password IS NOT NULL,v.status='ready',s.access_mode='legacy_link_only'
-		FROM mpd_video_state s JOIN videos v ON v.id=s.video_id WHERE s.video_id=$1 AND s.deleted_at IS NULL FOR UPDATE OF s,v`, id).
-		Scan(&version, &protected, &ready, &admitted)
-	if err == nil && version == input.MediaVersion && input.Published && admitted {
-		httputil.WriteError(w, 409, "legacy link changes require the migration operator")
+	err = publishManaged(r.Context(), tx, id, input.MediaVersion, input.Published)
+	var refused errMutationRefused
+	if errors.As(err, &refused) {
+		httputil.WriteError(w, refused.status, refused.message)
 		return
 	}
-	if err != nil || version != input.MediaVersion || input.Published && (!ready || !protected) {
-		httputil.WriteError(w, 409, "set a password and wait for processing before publishing")
-		return
-	}
-	_, err = tx.Exec(r.Context(), `UPDATE mpd_video_state SET published=$2,published_at=CASE WHEN $2 THEN COALESCE(published_at,now()) ELSE NULL END WHERE video_id=$1`, id, input.Published)
 	if err == nil {
 		err = tx.Commit(r.Context())
 	}
@@ -420,5 +412,5 @@ func (m *MPDMedia) Publish(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 503, "publication unavailable")
 		return
 	}
-	httputil.WriteJSON(w, 200, map[string]any{"published": input.Published, "mediaVersion": version})
+	httputil.WriteJSON(w, 200, map[string]any{"published": input.Published, "mediaVersion": input.MediaVersion})
 }

@@ -107,7 +107,10 @@ func TestLoggedPathRedactsPublicShareTokens(t *testing.T) {
 		{"/abcdefghijklmnop/missing", "/{redacted}"},
 		{"/watch/synthetic-token", "/watch/{redacted}"},
 		{"/embed/synthetic-token", "/embed/{redacted}"},
-		{"/api/watch/synthetic-token/renew", "/api/watch/{redacted}"},
+		{"/api/watch/synthetic-token/renew", "/api/watch/{redacted}/renew"},
+		{"/api/watch/synthetic-token/verify", "/api/watch/{redacted}/verify"},
+		{"/api/watch/synthetic-token/unknown", "/api/watch/{redacted}"},
+		{"/watch/playlist/synthetic-token", "/watch/playlist/{redacted}"},
 		{"/api/videos/synthetic-token/oembed", "/api/videos/{redacted}/oembed"},
 		{"/api/ready", "/api/ready"},
 	} {

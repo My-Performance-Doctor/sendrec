@@ -30,3 +30,7 @@ Explicit expiry retires a legacy grant and invalidates its token. Extending a la
 Review follow-up covers ordinary publication fixtures in `internal/video/mpd_adapter_test.go`, `internal/video/mpd_cross_service_test.go` and `internal/video/mpd_recording_client_test.go`. The staff transcript uploader uses a recording ID for an import in `internal/video/video_settings.go`, with route fixtures in `internal/server/server_test.go` and `internal/video/video_test.go`.
 
 The private import view also scopes `internal/video/playlist_shared.go`, `internal/video/video_analytics_dashboard.go`, `internal/video/digest_worker.go` and `internal/integration/handler.go`. The import asset naming rule also covers editing in `internal/video/video_crud.go` and `internal/video/remove_segments.go`, with `internal/video/transcode_test.go` and `internal/video/remove_segments_test.go`. Operator rollout and rollback are recorded in `infrastructure/README.md`, `docs/production/README.md` and `docs/production/vimeo-migration.md`.
+
+When a legacy grant expires, metadata reports it as closed. Resetting the expiry after that deadline retires its token. Admit it again through the fenced operator path if the same media still qualifies.
+
+The recipient gate marks admitted requests so `internal/video/view.go` and `internal/video/comment.go` keep legacy bearer links out of view and comment notifications. The ready webhook also excludes hidden imports in `internal/video/video_helpers.go`. The trusted MPD playback event still records the scoped playback facts.

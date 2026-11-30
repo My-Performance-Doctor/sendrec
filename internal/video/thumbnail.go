@@ -99,18 +99,20 @@ func (h *Handler) CompleteThumbnail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	where, args := orgRowFilter(r.Context(), videoID, nil, "AND status = 'ready'")
-	var assetStem, videoOwnerID string
+	var assetStem, videoOwnerID, previousStem string
 	if err := h.db.QueryRow(r.Context(),
-		`SELECT `+recordingAssetStem+`, user_id FROM videos WHERE `+where, args...,
-	).Scan(&assetStem, &videoOwnerID); err != nil {
+		`SELECT `+recordingAssetStem+`, user_id,
+		 CASE WHEN EXISTS (SELECT 1 FROM mpd_video_state s WHERE s.video_id=videos.id AND s.access_mode='legacy_link_only')
+		  THEN '' ELSE share_token END FROM videos WHERE `+where, args...,
+	).Scan(&assetStem, &videoOwnerID, &previousStem); err != nil {
 		httputil.WriteError(w, http.StatusNotFound, "video not found")
 		return
 	}
 
-	// Only a key UploadThumbnail could have minted for this video.
-	stem := strings.TrimSuffix(thumbnailFileKey(videoOwnerID, assetStem), ".jpg") + "."
-	suffix, ok := strings.CutPrefix(req.ThumbnailKey, stem)
-	if !ok || strings.Contains(suffix, "/") || !strings.HasSuffix(suffix, ".jpg") {
+	// Accept a still-pending upload from before the key change while its stem
+	// is not a live legacy bearer. publishUpload also checks the pending attempt.
+	if !matchesThumbnailKey(req.ThumbnailKey, videoOwnerID, assetStem) &&
+		!matchesThumbnailKey(req.ThumbnailKey, videoOwnerID, previousStem) {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid thumbnailKey")
 		return
 	}
@@ -140,6 +142,15 @@ func (h *Handler) CompleteThumbnail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func matchesThumbnailKey(key, owner, stem string) bool {
+	if stem == "" {
+		return false
+	}
+	prefix := strings.TrimSuffix(thumbnailFileKey(owner, stem), ".jpg") + "."
+	suffix, ok := strings.CutPrefix(key, prefix)
+	return ok && !strings.Contains(suffix, "/") && strings.HasSuffix(suffix, ".jpg")
 }
 
 func (h *Handler) ResetThumbnail(w http.ResponseWriter, r *http.Request) {

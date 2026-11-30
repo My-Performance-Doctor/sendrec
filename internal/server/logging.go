@@ -49,9 +49,16 @@ func slogMiddleware(next http.Handler) http.Handler {
 var shortWatchPath = regexp.MustCompile(`^/` + sharelink.TokenPattern + `(?:/|$)`)
 
 func loggedPath(path string) string {
-	for _, prefix := range []string{"/watch/", "/embed/", "/api/watch/"} {
+	for _, prefix := range []string{"/api/watch/playlist/", "/watch/playlist/", "/embed/playlist/", "/watch/", "/embed/", "/api/watch/"} {
 		if rest, ok := strings.CutPrefix(path, prefix); ok && rest != "" {
-			return prefix + "{redacted}"
+			_, action, _ := strings.Cut(rest, "/")
+			switch action {
+			case "renew", "verify", "identify", "download", "thumbnail", "comments", "cta-click", "milestone", "segments",
+				"playback-session", "playback-start", "playback-progress":
+				return prefix + "{redacted}/" + action
+			default:
+				return prefix + "{redacted}"
+			}
 		}
 	}
 	if strings.HasPrefix(path, "/api/videos/") && strings.HasSuffix(path, "/oembed") {
