@@ -215,9 +215,6 @@ func (h *Handler) RenewWatchMedia(w http.ResponseWriter, r *http.Request) {
 	if !managedShare(r.Context(), token) && !h.enforceWatchAccess(w, r, token, password, email) {
 		return
 	}
-	if legacyLinkRequest(r.Context()) {
-		httputil.RecordLegacyRenewal(r.Context(), token)
-	}
 	url, err := h.storage.GenerateDownloadURL(r.Context(), file, 5*time.Minute)
 	if err != nil {
 		httputil.WriteError(w, 503, "media unavailable")
@@ -227,6 +224,9 @@ func (h *Handler) RenewWatchMedia(w http.ResponseWriter, r *http.Request) {
 	var captions string
 	if transcript != nil {
 		captions, _ = h.storage.GenerateDownloadURL(r.Context(), *transcript, 5*time.Minute)
+	}
+	if legacyLinkRequest(r.Context()) {
+		httputil.RecordLegacyRenewal(r.Context(), token)
 	}
 	httputil.WriteJSON(w, 200, map[string]any{"videoUrl": url, "transcriptUrl": captions, "mediaVersion": version, "expiresAt": time.Now().Add(5 * time.Minute)})
 }

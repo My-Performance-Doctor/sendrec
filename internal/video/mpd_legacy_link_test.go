@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -167,6 +168,12 @@ func TestMPDLegacyAdmissionAndRollback(t *testing.T) {
 		return count
 	}
 	eventsBefore := outboxCount()
+	h.storage = &mockStorage{downloadErr: errors.New("synthetic signing failure")}
+	failed, failureFingerprint := renewWithFingerprint(h, token)
+	if failed.Code != 503 || failureFingerprint != "" {
+		t.Fatalf("failed signer returned status %d and fingerprint %q", failed.Code, failureFingerprint)
+	}
+	h.storage = store
 	w, fingerprint := renewWithFingerprint(h, token)
 	digest := sha256.Sum256([]byte(token))
 	if fingerprint != hex.EncodeToString(digest[:16]) {

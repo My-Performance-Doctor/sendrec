@@ -49,7 +49,7 @@ func slogMiddleware(next http.Handler) http.Handler {
 			slog.Int64("duration_ms", time.Since(start).Milliseconds()),
 			slog.String("remote_addr", r.RemoteAddr),
 		}
-		if fingerprint != nil && *fingerprint != "" {
+		if recorder.statusCode == http.StatusOK && fingerprint != nil && *fingerprint != "" {
 			fields = append(fields, slog.String("path_fingerprint", *fingerprint))
 		}
 		slog.LogAttrs(r.Context(), slog.LevelInfo, "http request", fields...)

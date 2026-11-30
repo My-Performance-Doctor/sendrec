@@ -141,6 +141,10 @@ func TestServingLogFingerprintsOnlyAdmittedLegacyRenewals(t *testing.T) {
 		if token == first || token == second {
 			httputil.RecordLegacyRenewal(r.Context(), token)
 		}
+		if r.URL.Query().Has("signer_failed") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(200)
 	})
 
@@ -149,6 +153,7 @@ func TestServingLogFingerprintsOnlyAdmittedLegacyRenewals(t *testing.T) {
 		"/api/watch/" + first + "/renew", "/api/watch/" + first + "/renew?unused=" + first,
 		"/api/watch/" + second + "/renew", "/api/watch/" + ordinary + "/renew",
 		"/api/watch/" + older + "/renew", "/watch/" + first, "/api/watch/" + first + "/verify",
+		"/api/watch/" + first + "/renew?signer_failed=1",
 	} {
 		buf.Reset()
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", target, nil))

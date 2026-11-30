@@ -194,8 +194,11 @@ func (a *MPDAdapter) rebase(link *string, paths ...string) (*string, error) {
 	return &rebased, nil
 }
 func (a *MPDAdapter) Metadata(w http.ResponseWriter, r *http.Request) {
-	var captionShape string
-	m, err := a.readMetadata(r.Context(), a.h.db, chi.URLParam(r, "videoId"), &captionShape)
+	var captionShape *string
+	if r.URL.Query().Get("caption") == "1" {
+		captionShape = new(string)
+	}
+	m, err := a.readMetadata(r.Context(), a.h.db, chi.URLParam(r, "videoId"), captionShape)
 	if err != nil {
 		httputil.WriteError(w, 404, "recording unavailable")
 		return
@@ -205,7 +208,9 @@ func (a *MPDAdapter) Metadata(w http.ResponseWriter, r *http.Request) {
 			m.Processing = processingOf(row)
 		}
 	}
-	w.Header().Set("X-MPD-Caption-Shape", captionShape)
+	if captionShape != nil {
+		w.Header().Set("X-MPD-Caption-Shape", *captionShape)
+	}
 	httputil.WriteJSON(w, 200, m)
 }
 func (a *MPDAdapter) Transcript(w http.ResponseWriter, r *http.Request) {
