@@ -28,7 +28,10 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 		}
 		managedTokens := map[string]bool{}
 		if strings.Contains(r.URL.Path, "/playlist/") {
-			rows, err := h.db.Query(r.Context(), `SELECT v.share_token,s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at FROM playlists p JOIN playlist_videos pv ON pv.playlist_id=p.id JOIN videos v ON v.id=pv.video_id JOIN mpd_video_state s ON s.video_id=v.id WHERE p.share_token=$1`, token)
+			rows, err := h.db.Query(r.Context(), `SELECT v.share_token,s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at,
+				EXISTS(SELECT 1 FROM mpd_vimeo_imports i WHERE i.video_id=v.id AND v.share_password IS NULL)
+				FROM playlists p JOIN playlist_videos pv ON pv.playlist_id=p.id JOIN videos v ON v.id=pv.video_id
+				JOIN mpd_video_state s ON s.video_id=v.id WHERE p.share_token=$1`, token)
 			if err != nil {
 				httputil.WriteError(w, 503, "access unavailable")
 				return
@@ -39,14 +42,14 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 				var published bool
 				var deleted *time.Time
 				var password *string
-				var email bool
+				var email, imported bool
 				var expires *time.Time
-				if rows.Scan(&share, &published, &deleted, &password, &email, &expires) != nil {
+				if rows.Scan(&share, &published, &deleted, &password, &email, &expires, &imported) != nil {
 					httputil.WriteError(w, 503, "access unavailable")
 					return
 				}
 				managedTokens[share] = true
-				if patientLinkClosed(published, deleted, expires, time.Now()) != "" {
+				if imported || patientLinkClosed(published, deleted, expires, time.Now()) != "" {
 					httputil.WriteError(w, 403, "a playlist recording requires individual access")
 					return
 				}
@@ -64,7 +67,12 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 			var password *string
 			var email bool
 			var expires *time.Time
-			err := h.db.QueryRow(r.Context(), `SELECT s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.share_token=$1`, token).Scan(&published, &deleted, &password, &email, &expires)
+			var mode string
+			var currentLegacy bool
+			err := h.db.QueryRow(r.Context(), `SELECT s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at,
+				s.access_mode,EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=v.id)
+				FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.share_token=$1`, token).
+				Scan(&published, &deleted, &password, &email, &expires, &mode, &currentLegacy)
 			if err != nil && err != pgx.ErrNoRows {
 				httputil.WriteError(w, 503, "access unavailable")
 				return
@@ -72,7 +80,9 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 			if err == nil {
 				managedTokens[token] = true
 				w.Header().Set("Cache-Control", "private, no-store")
-				if patientLinkClosed(published, deleted, expires, time.Now()) != "" {
+				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+				if patientLinkClosed(published, deleted, expires, time.Now()) != "" ||
+					(mode == legacyLinkOnly || password == nil) && !currentLegacy {
 					// The link itself, short or long, is opened by a person, so it gets a page, not JSON.
 					if r.URL.Path == "/watch/"+token || r.URL.Path == "/"+token {
 						writeMPDUnavailablePage(w, r, 404)

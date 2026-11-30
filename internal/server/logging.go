@@ -3,7 +3,11 @@ package server
 import (
 	"log/slog"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
+
+	"github.com/sendrec/sendrec/internal/sharelink"
 )
 
 type statusRecorder struct {
@@ -34,10 +38,27 @@ func slogMiddleware(next http.Handler) http.Handler {
 
 		slog.Info("http request",
 			"method", r.Method,
-			"path", r.URL.Path,
+			"path", loggedPath(r.URL.Path),
 			"status", recorder.statusCode,
 			"duration_ms", time.Since(start).Milliseconds(),
 			"remote_addr", r.RemoteAddr,
 		)
 	})
+}
+
+var shortWatchPath = regexp.MustCompile(`^/` + sharelink.TokenPattern + `(?:/|$)`)
+
+func loggedPath(path string) string {
+	for _, prefix := range []string{"/watch/", "/embed/", "/api/watch/"} {
+		if rest, ok := strings.CutPrefix(path, prefix); ok && rest != "" {
+			return prefix + "{redacted}"
+		}
+	}
+	if strings.HasPrefix(path, "/api/videos/") && strings.HasSuffix(path, "/oembed") {
+		return "/api/videos/{redacted}/oembed"
+	}
+	if shortWatchPath.MatchString(path) {
+		return "/{redacted}"
+	}
+	return path
 }

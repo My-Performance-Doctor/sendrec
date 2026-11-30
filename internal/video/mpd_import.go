@@ -52,6 +52,11 @@ var vimeoID = regexp.MustCompile(`^[0-9]{1,20}$`)
 // importKey is where the download job puts a Vimeo video's file.
 func importKey(vimeo string) string { return "imports/vimeo/" + vimeo + ".mp4" }
 
+// An imported video's share token can authorize playback by itself. Keep it
+// out of new asset keys, which can appear in storage diagnostics.
+const recordingAssetStem = `CASE WHEN EXISTS(SELECT 1 FROM mpd_vimeo_imports i WHERE i.video_id=videos.id)
+ THEN videos.id::text ELSE share_token END`
+
 // importTitle names an imported video without anything from Vimeo: Vimeo titles can
 // identify patients, and mpd-api keeps the report's own title.
 const importTitle = "MPD result video"

@@ -149,7 +149,7 @@ func processNextTranscription(ctx context.Context, db database.DBTX, storage Obj
 	}
 
 	// Claim the next pending job
-	var videoID, fileKey, userID, shareToken, language string
+	var videoID, fileKey, userID, assetStem, language string
 	var version, duration, generation int
 	err := db.QueryRow(ctx,
 		`UPDATE videos SET transcript_status = 'processing', transcript_started_at = now(), updated_at = now()
@@ -159,9 +159,9 @@ func processNextTranscription(ctx context.Context, db database.DBTX, storage Obj
 		     ORDER BY v.updated_at ASC LIMIT 1
 		     FOR UPDATE SKIP LOCKED
 		 )
-		 RETURNING id, file_key, media_version, duration, user_id, share_token,
+		 RETURNING id, file_key, media_version, duration, user_id, `+recordingAssetStem+`,
 		     COALESCE(transcription_language, (SELECT transcription_language FROM users WHERE id = videos.user_id), 'auto'), transcript_generation`,
-	).Scan(&videoID, &fileKey, &version, &duration, &userID, &shareToken, &language, &generation)
+	).Scan(&videoID, &fileKey, &version, &duration, &userID, &assetStem, &language, &generation)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			slog.Error("transcribe-worker: failed to claim job", "error", err)
@@ -181,7 +181,7 @@ func processNextTranscription(ctx context.Context, db database.DBTX, storage Obj
 		RequeueInFlightTranscription(requeueCtx, db)
 		return
 	}
-	processTranscription(ctx, db, storage, transcriber, videoID, fileKey, version, duration, userID, shareToken, language, aiEnabled, generation)
+	processTranscription(ctx, db, storage, transcriber, videoID, fileKey, version, duration, userID, assetStem, language, aiEnabled, generation)
 }
 
 func StartTranscriptionWorker(ctx context.Context, db database.DBTX, storage ObjectStorage, transcriber Transcriber, interval time.Duration, aiEnabled bool) {

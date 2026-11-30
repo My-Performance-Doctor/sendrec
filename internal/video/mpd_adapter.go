@@ -29,6 +29,8 @@ type MPDServiceConfig struct {
 	// Hex SHA-256 verifiers, current and optionally previous during rotation.
 	TokenHashes     []string
 	RequirePassword bool
+	// Separate operator credential. An empty list disables legacy admission.
+	LegacyPublicationTokenHashes []string
 	// ProcessingProgress puts `processing` on the metadata response. Off by
 	// default: mpd-api before its add-video-processing-progress refuses a
 	// metadata field it does not know (add-mpd-processing-progress).
@@ -52,6 +54,8 @@ type MPDMetadata struct {
 	PasswordProtected bool       `json:"passwordProtected"`
 	WatchURL          *string    `json:"watchUrl"`
 	EmbedURL          *string    `json:"embedUrl"`
+	// Omitted for password-required recordings so existing consumers keep their wire format.
+	AccessMode string `json:"accessMode,omitempty"`
 	// Only on the metadata read, and only while ProcessingProgress is on;
 	// stored mutation receipts never carry it.
 	Processing *MPDProcessing `json:"processing,omitempty"`
@@ -68,6 +72,10 @@ func (h *Handler) MPDAdapter(cfg MPDServiceConfig) *MPDAdapter { return &MPDAdap
 // to one of the hex SHA-256 verifiers, compared in constant time.
 func bearerMatches(r *http.Request, hashes []string) bool {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return ok && matchesToken(token, hashes)
+}
+
+func matchesToken(token string, hashes []string) bool {
 	sum := sha256.Sum256([]byte(token))
 	matched := 0
 	for _, hash := range hashes {
@@ -76,7 +84,7 @@ func bearerMatches(r *http.Request, hashes []string) bool {
 			matched |= subtle.ConstantTimeCompare(raw, sum[:])
 		}
 	}
-	return ok && len(token) >= 32 && matched == 1
+	return len(token) >= 32 && matched == 1
 }
 
 func (a *MPDAdapter) Authenticate(next http.Handler) http.Handler {
@@ -94,11 +102,14 @@ func (a *MPDAdapter) metadata(ctx context.Context, db database.DBTX, id string) 
 	var share string
 	err := db.QueryRow(ctx, `SELECT s.video_id,s.owner_staff_id,s.tenant_id,s.media_version,
  CASE WHEN s.deleted_at IS NOT NULL THEN 'deleted' WHEN v.status='ready' THEN 'ready' ELSE 'processing' END,
- s.published,s.published_at,COALESCE(v.share_password IS NOT NULL,false),COALESCE(v.share_token,'')
+ s.published,s.published_at,COALESCE(v.share_password IS NOT NULL,false),
+ CASE WHEN s.access_mode='password_required' OR l.video_id IS NOT NULL THEN COALESCE(v.share_token,'') ELSE '' END,
+ CASE WHEN l.video_id IS NOT NULL THEN s.access_mode ELSE '' END
  FROM mpd_video_state s LEFT JOIN videos v ON v.id=s.video_id
+ LEFT JOIN mpd_current_legacy_links l ON l.video_id=s.video_id
  WHERE s.video_id=$1 AND s.tenant_id=$2 AND EXISTS(SELECT 1 FROM mpd_managed_workspaces w WHERE w.organization_id=$3 AND w.tenant_id=s.tenant_id) AND (v.organization_id=$3 OR s.deleted_at IS NOT NULL)`, id, a.cfg.TenantID, a.cfg.WorkspaceID).
-		Scan(&m.VideoID, &m.OwnerStaffID, &m.TenantID, &m.MediaVersion, &m.Status, &m.Published, &m.PublishedAt, &m.PasswordProtected, &share)
-	if err == nil && m.Published && m.Status != "deleted" {
+		Scan(&m.VideoID, &m.OwnerStaffID, &m.TenantID, &m.MediaVersion, &m.Status, &m.Published, &m.PublishedAt, &m.PasswordProtected, &share, &m.AccessMode)
+	if err == nil && m.Published && m.Status != "deleted" && share != "" {
 		m.WatchURL, m.EmbedURL = a.links(share)
 	}
 	return m, err
@@ -125,8 +136,12 @@ func (a *MPDAdapter) currentLinks(ctx context.Context, db database.DBTX, id stri
 		return receipt, nil
 	}
 	var share string
-	if err := db.QueryRow(ctx, `SELECT share_token FROM videos WHERE id=$1`, id).Scan(&share); err != nil {
+	var currentLegacy bool
+	if err := db.QueryRow(ctx, `SELECT share_token, EXISTS(SELECT 1 FROM mpd_current_legacy_links WHERE video_id=$1) FROM videos WHERE id=$1`, id).Scan(&share, &currentLegacy); err != nil {
 		return nil, err
+	}
+	if m.AccessMode == legacyLinkOnly && !currentLegacy {
+		return nil, errMutationRefused{409, "stale publication receipt"}
 	}
 	var err error
 	if m.WatchURL, err = a.rebase(m.WatchURL, "/"+share, "/watch/"+share); err == nil {
@@ -188,12 +203,22 @@ func (a *MPDAdapter) Password(w http.ResponseWriter, r *http.Request) { a.mutate
 func (a *MPDAdapter) Publication(w http.ResponseWriter, r *http.Request) {
 	a.mutate(w, r, "publication")
 }
+
+const legacyLinkOnly = "legacy_link_only"
+
+type mpdAccessMutation struct {
+	MediaVersion  int     `json:"mediaVersion"`
+	Password      *string `json:"password,omitempty"`
+	Published     *bool   `json:"published,omitempty"`
+	AccessMode    string  `json:"accessMode,omitempty"`
+	OwnerStaffID  string  `json:"ownerStaffId,omitempty"`
+	TenantID      string  `json:"tenantId,omitempty"`
+	VimeoVideoID  string  `json:"vimeoVideoId,omitempty"`
+	SourcePrivacy string  `json:"sourcePrivacy,omitempty"`
+}
+
 func (a *MPDAdapter) mutate(w http.ResponseWriter, r *http.Request, operation string) {
-	var request struct {
-		MediaVersion int     `json:"mediaVersion"`
-		Password     *string `json:"password,omitempty"`
-		Published    *bool   `json:"published,omitempty"`
-	}
+	var request mpdAccessMutation
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&request) != nil || request.MediaVersion < 1 || dec.Decode(new(any)) != io.EOF {
@@ -203,6 +228,20 @@ func (a *MPDAdapter) mutate(w http.ResponseWriter, r *http.Request, operation st
 	if operation == "publication" && request.Published == nil || operation == "password" && request.Published != nil || request.Password != nil && (len(*request.Password) == 0 || len(*request.Password) > 72) {
 		httputil.WriteError(w, 400, "invalid mutation")
 		return
+	}
+	legacy := request.AccessMode != "" || request.OwnerStaffID != "" || request.TenantID != "" ||
+		request.VimeoVideoID != "" || request.SourcePrivacy != ""
+	if legacy {
+		if operation != "publication" || request.AccessMode != legacyLinkOnly || request.Password != nil ||
+			request.OwnerStaffID == "" || request.TenantID == "" || request.VimeoVideoID == "" || request.SourcePrivacy != "unlisted" {
+			httputil.WriteError(w, 400, "invalid legacy publication")
+			return
+		}
+		token := r.Header.Get("X-MPD-Legacy-Publication-Token")
+		if !matchesToken(token, a.cfg.LegacyPublicationTokenHashes) || matchesToken(token, a.cfg.TokenHashes) {
+			httputil.WriteError(w, 401, "operator credential required")
+			return
+		}
 	}
 	body, _ := json.Marshal(request)
 	a.fenced(w, r, operation, request.MediaVersion, body, func(ctx context.Context, tx pgx.Tx, id string, media int) (any, error) {
@@ -218,11 +257,15 @@ func (a *MPDAdapter) mutate(w http.ResponseWriter, r *http.Request, operation st
 			_, err := tx.Exec(ctx, `UPDATE videos SET share_password=$2,updated_at=now() WHERE id=$1`, id, encoded)
 			return map[string]any{"mediaVersion": media, "passwordProtected": encoded != nil}, err
 		}
-		var ready, protected bool
-		if err := tx.QueryRow(ctx, `SELECT status='ready',share_password IS NOT NULL FROM videos WHERE id=$1`, id).Scan(&ready, &protected); err != nil {
+		if legacy {
+			return a.legacyPublication(ctx, tx, id, request)
+		}
+		var ready, protected, admitted bool
+		if err := tx.QueryRow(ctx, `SELECT v.status='ready',v.share_password IS NOT NULL,s.access_mode='legacy_link_only'
+			FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.id=$1`, id).Scan(&ready, &protected, &admitted); err != nil {
 			return nil, err
 		}
-		if *request.Published && (!ready || a.cfg.RequirePassword && !protected) {
+		if *request.Published && (!ready || admitted || a.cfg.RequirePassword && !protected) {
 			return nil, errMutationRefused{409, "recording must be ready and protected before publication"}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE mpd_video_state SET published=$2,published_at=CASE WHEN $2 THEN COALESCE(published_at,now()) ELSE NULL END WHERE video_id=$1`, id, *request.Published); err != nil {
@@ -230,6 +273,42 @@ func (a *MPDAdapter) mutate(w http.ResponseWriter, r *http.Request, operation st
 		}
 		return a.metadata(ctx, tx, id)
 	})
+}
+
+func (a *MPDAdapter) legacyPublication(ctx context.Context, tx pgx.Tx, id string, req mpdAccessMutation) (MPDMetadata, error) {
+	var matches, eligible, published, admitted, current bool
+	err := tx.QueryRow(ctx, `SELECT s.owner_staff_id::text=$2 AND s.tenant_id::text=$3 AND v.media_version=$4
+		 AND EXISTS (SELECT 1 FROM mpd_vimeo_imports i WHERE i.video_id=v.id AND i.vimeo_video_id=$5 AND i.imported_media_version=$4)
+		 AND EXISTS (SELECT 1 FROM mpd_managed_workspaces w WHERE w.organization_id=v.organization_id AND w.tenant_id=s.tenant_id),
+		 v.status='ready' AND v.share_password IS NULL AND NOT v.email_gate_enabled
+		 AND (v.share_expires_at IS NULL OR v.share_expires_at>now()),
+		 s.published,s.access_mode='legacy_link_only',EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=v.id)
+		FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.id=$1`,
+		id, req.OwnerStaffID, req.TenantID, req.MediaVersion, req.VimeoVideoID).Scan(&matches, &eligible, &published, &admitted, &current)
+	if err != nil {
+		return MPDMetadata{}, err
+	}
+	if !matches || *req.Published && (!eligible || published && !current) || !*req.Published && published && !admitted {
+		return MPDMetadata{}, errMutationRefused{409, "legacy publication does not match the recording"}
+	}
+	switch {
+	case !*req.Published:
+		_, err = tx.Exec(ctx, `UPDATE mpd_video_state SET published=false,published_at=NULL WHERE video_id=$1`, id)
+	case !current:
+		// An import's pre-publication token may already have been seen. Mint a
+		// fresh bearer before granting access for the first time or after revoke.
+		_, err = tx.Exec(ctx, `UPDATE videos SET share_token=mpd_new_legacy_share_token() WHERE id=$1`, id)
+		if err == nil {
+			_, err = tx.Exec(ctx, `UPDATE mpd_video_state
+			 SET published=true,published_at=now(),access_mode='legacy_link_only',legacy_link_version=media_version,
+			     legacy_link_owner=owner_staff_id,legacy_link_tenant=tenant_id,legacy_link_vimeo_id=$2
+			 WHERE video_id=$1`, id, req.VimeoVideoID)
+		}
+	}
+	if err != nil {
+		return MPDMetadata{}, err
+	}
+	return a.metadata(ctx, tx, id)
 }
 
 // errMutationRefused is a refusal a mutation's effect makes in its own words,
