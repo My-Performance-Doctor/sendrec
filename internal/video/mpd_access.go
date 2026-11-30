@@ -225,6 +225,9 @@ func (h *Handler) RenewWatchMedia(w http.ResponseWriter, r *http.Request) {
 	if transcript != nil {
 		captions, _ = h.storage.GenerateDownloadURL(r.Context(), *transcript, 5*time.Minute)
 	}
+	if legacyLinkRequest(r.Context()) {
+		httputil.RecordLegacyRenewal(r.Context(), token)
+	}
 	httputil.WriteJSON(w, 200, map[string]any{"videoUrl": url, "transcriptUrl": captions, "mediaVersion": version, "expiresAt": time.Now().Add(5 * time.Minute)})
 }
 

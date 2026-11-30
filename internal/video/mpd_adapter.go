@@ -99,17 +99,32 @@ func (a *MPDAdapter) Authenticate(next http.Handler) http.Handler {
 	})
 }
 func (a *MPDAdapter) metadata(ctx context.Context, db database.DBTX, id string) (MPDMetadata, error) {
+	return a.readMetadata(ctx, db, id, nil)
+}
+
+func (a *MPDAdapter) readMetadata(ctx context.Context, db database.DBTX, id string, captionShape *string) (MPDMetadata, error) {
 	var m MPDMetadata
 	var share, mode string
 	var currentLegacy bool
-	err := db.QueryRow(ctx, `SELECT s.video_id,s.owner_staff_id,s.tenant_id,s.media_version,
+	query := `SELECT s.video_id,s.owner_staff_id,s.tenant_id,s.media_version,
  CASE WHEN s.deleted_at IS NOT NULL THEN 'deleted' WHEN v.status='ready' THEN 'ready' ELSE 'processing' END,
  s.published,s.published_at,COALESCE(v.share_password IS NOT NULL,false),
  COALESCE(v.share_token,''),s.access_mode,CASE WHEN s.access_mode='legacy_link_only'
- THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=s.video_id) ELSE false END
+ THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=s.video_id) ELSE false END`
+	dest := []any{&m.VideoID, &m.OwnerStaffID, &m.TenantID, &m.MediaVersion, &m.Status, &m.Published, &m.PublishedAt, &m.PasswordProtected, &share, &mode, &currentLegacy}
+	if captionShape != nil {
+		// Classify the basename in the same snapshot as the media version. The
+		// optional hex suffix is the one replacementFileKey adds to a WebVTT.
+		query += `, CASE
+ WHEN s.deleted_at IS NOT NULL OR COALESCE(v.transcript_key,'')='' THEN 'absent'
+ WHEN regexp_replace(v.transcript_key,'^.*/','') ~ ('^' || s.video_id::text || '([.][0-9a-f]{12})?[.]vtt$') THEN 'video_uuid'
+ ELSE 'other' END`
+		dest = append(dest, captionShape)
+	}
+	query += `
  FROM mpd_video_state s LEFT JOIN videos v ON v.id=s.video_id
- WHERE s.video_id=$1 AND s.tenant_id=$2 AND EXISTS(SELECT 1 FROM mpd_managed_workspaces w WHERE w.organization_id=$3 AND w.tenant_id=s.tenant_id) AND (v.organization_id=$3 OR s.deleted_at IS NOT NULL)`, id, a.cfg.TenantID, a.cfg.WorkspaceID).
-		Scan(&m.VideoID, &m.OwnerStaffID, &m.TenantID, &m.MediaVersion, &m.Status, &m.Published, &m.PublishedAt, &m.PasswordProtected, &share, &mode, &currentLegacy)
+ WHERE s.video_id=$1 AND s.tenant_id=$2 AND EXISTS(SELECT 1 FROM mpd_managed_workspaces w WHERE w.organization_id=$3 AND w.tenant_id=s.tenant_id) AND (v.organization_id=$3 OR s.deleted_at IS NOT NULL)`
+	err := db.QueryRow(ctx, query, id, a.cfg.TenantID, a.cfg.WorkspaceID).Scan(dest...)
 	if currentLegacy {
 		m.AccessMode = legacyLinkOnly
 	}
@@ -179,7 +194,11 @@ func (a *MPDAdapter) rebase(link *string, paths ...string) (*string, error) {
 	return &rebased, nil
 }
 func (a *MPDAdapter) Metadata(w http.ResponseWriter, r *http.Request) {
-	m, err := a.metadata(r.Context(), a.h.db, chi.URLParam(r, "videoId"))
+	var captionShape *string
+	if r.URL.Query().Get("caption") == "1" {
+		captionShape = new(string)
+	}
+	m, err := a.readMetadata(r.Context(), a.h.db, chi.URLParam(r, "videoId"), captionShape)
 	if err != nil {
 		httputil.WriteError(w, 404, "recording unavailable")
 		return
@@ -188,6 +207,9 @@ func (a *MPDAdapter) Metadata(w http.ResponseWriter, r *http.Request) {
 		if row, err := a.processingRow(r.Context(), a.h.db, m.VideoID); err == nil {
 			m.Processing = processingOf(row)
 		}
+	}
+	if captionShape != nil {
+		w.Header().Set("X-MPD-Caption-Shape", *captionShape)
 	}
 	httputil.WriteJSON(w, 200, m)
 }

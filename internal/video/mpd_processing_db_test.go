@@ -44,6 +44,65 @@ func TestMPDMetadataCarriesProcessingOnlyWhenTheSettingIsOn(t *testing.T) {
 	}
 }
 
+func TestMPDMetadataReturnsCaptionShapeOnlyInHeader(t *testing.T) {
+	db, _, a, id, _ := seedManagedAdapter(t)
+	handler := a.Authenticate(http.HandlerFunc(a.Metadata))
+	path := "/api/integrations/mpd/videos/" + id
+	request := func(query string) *httptest.ResponseRecorder {
+		r := withURLParam(httptest.NewRequest("GET", path+query, nil), "videoId", id)
+		r.Header.Set("Authorization", "Bearer "+strings.Repeat("s", 32))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	metadata, err := a.metadata(context.Background(), db, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalJSON, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		key  any
+		want string
+	}{
+		{"no caption", nil, "absent"},
+		{"empty key", "", "absent"},
+		{"uuid basename", "synthetic/" + id + ".vtt", "video_uuid"},
+		{"uuid replacement", "synthetic/nested/" + id + ".012345abcdef.vtt", "video_uuid"},
+		{"different basename", "synthetic/" + id + "/old.vtt", "other"},
+		{"different suffix", "synthetic/" + id + ".unexpected.vtt", "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mustExec(t, db, `UPDATE videos SET transcript_key=$2 WHERE id=$1`, id, tc.key)
+			w := request("?caption=1")
+
+			if got := w.Header().Get("X-MPD-Caption-Shape"); w.Code != 200 || got != tc.want {
+				t.Fatalf("metadata returned status %d and caption %q, want 200 and %q", w.Code, got, tc.want)
+			}
+			if key, ok := tc.key.(string); ok && key != "" && strings.Contains(w.Body.String(), key) {
+				t.Fatal("metadata returned the caption key")
+			}
+			if strings.TrimSpace(w.Body.String()) != string(originalJSON) {
+				t.Fatalf("caption metadata changed the existing JSON: %s", w.Body.String())
+			}
+		})
+	}
+	for _, query := range []string{"", "?caption=0"} {
+		w := request(query)
+		if w.Code != 200 || w.Header().Get("X-MPD-Caption-Shape") != "" || strings.TrimSpace(w.Body.String()) != string(originalJSON) {
+			t.Fatalf("metadata without opt-in changed for query %q", query)
+		}
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, withURLParam(httptest.NewRequest("GET", path+"?caption=1", nil), "videoId", id))
+	if w.Code != 401 || w.Header().Get("X-MPD-Caption-Shape") != "" {
+		t.Fatal("unauthenticated caller received caption shape")
+	}
+}
+
 func TestMPDRetryRestartsOnlyAFailedStep(t *testing.T) {
 	db, _, a, id, _ := seedManagedAdapter(t)
 	ctx := context.Background()

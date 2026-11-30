@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sendrec/sendrec/internal/httputil"
 	"github.com/sendrec/sendrec/internal/sharelink"
 )
 
@@ -33,16 +34,25 @@ func slogMiddleware(next http.Handler) http.Handler {
 
 		recorder := &statusRecorder{ResponseWriter: w, statusCode: http.StatusOK}
 		start := time.Now()
+		var fingerprint *string
+		if strings.HasPrefix(r.URL.Path, "/api/watch/") && strings.HasSuffix(r.URL.Path, "/renew") {
+			ctx, value := httputil.CapturePathFingerprint(r.Context())
+			r, fingerprint = r.WithContext(ctx), value
+		}
 
 		next.ServeHTTP(recorder, r)
 
-		slog.Info("http request",
-			"method", r.Method,
-			"path", loggedPath(r.URL.Path),
-			"status", recorder.statusCode,
-			"duration_ms", time.Since(start).Milliseconds(),
-			"remote_addr", r.RemoteAddr,
-		)
+		fields := []slog.Attr{
+			slog.String("method", r.Method),
+			slog.String("path", loggedPath(r.URL.Path)),
+			slog.Int("status", recorder.statusCode),
+			slog.Int64("duration_ms", time.Since(start).Milliseconds()),
+			slog.String("remote_addr", r.RemoteAddr),
+		}
+		if recorder.statusCode == http.StatusOK && fingerprint != nil && *fingerprint != "" {
+			fields = append(fields, slog.String("path_fingerprint", *fingerprint))
+		}
+		slog.LogAttrs(r.Context(), slog.LevelInfo, "http request", fields...)
 	})
 }
 
