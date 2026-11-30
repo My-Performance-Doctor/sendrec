@@ -64,11 +64,6 @@ func readLegacyResponse(t *testing.T, w *httptest.ResponseRecorder, want int) MP
 	return m
 }
 
-func renewLegacy(h *Handler, token string) *httptest.ResponseRecorder {
-	w, _ := renewWithFingerprint(h, token)
-	return w
-}
-
 func renewWithFingerprint(h *Handler, token string) (*httptest.ResponseRecorder, string) {
 	router := chi.NewRouter()
 	router.With(h.MPDPublicAccess).Get("/api/watch/{shareToken}/renew", h.RenewWatchMedia)
