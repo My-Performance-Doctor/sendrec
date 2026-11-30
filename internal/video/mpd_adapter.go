@@ -27,8 +27,7 @@ type MPDServiceConfig struct {
 	WorkspaceID string
 	TenantID    string
 	// Hex SHA-256 verifiers, current and optionally previous during rotation.
-	TokenHashes     []string
-	RequirePassword bool
+	TokenHashes []string
 	// Separate operator credential. An empty list disables legacy admission.
 	LegacyPublicationTokenHashes []string
 	// ProcessingProgress puts `processing` on the metadata response. Off by
@@ -56,6 +55,7 @@ type MPDMetadata struct {
 	EmbedURL          *string    `json:"embedUrl"`
 	// Omitted for password-required recordings so existing consumers keep their wire format.
 	AccessMode string `json:"accessMode,omitempty"`
+	accessMode string
 	// Only on the metadata read, and only while ProcessingProgress is on;
 	// stored mutation receipts never carry it.
 	Processing *MPDProcessing `json:"processing,omitempty"`
@@ -100,16 +100,19 @@ func (a *MPDAdapter) Authenticate(next http.Handler) http.Handler {
 func (a *MPDAdapter) metadata(ctx context.Context, db database.DBTX, id string) (MPDMetadata, error) {
 	var m MPDMetadata
 	var share string
+	var currentLegacy bool
 	err := db.QueryRow(ctx, `SELECT s.video_id,s.owner_staff_id,s.tenant_id,s.media_version,
  CASE WHEN s.deleted_at IS NOT NULL THEN 'deleted' WHEN v.status='ready' THEN 'ready' ELSE 'processing' END,
  s.published,s.published_at,COALESCE(v.share_password IS NOT NULL,false),
- CASE WHEN s.access_mode='password_required' OR l.video_id IS NOT NULL THEN COALESCE(v.share_token,'') ELSE '' END,
- CASE WHEN l.video_id IS NOT NULL THEN s.access_mode ELSE '' END
+ COALESCE(v.share_token,''),s.access_mode,l.video_id IS NOT NULL
  FROM mpd_video_state s LEFT JOIN videos v ON v.id=s.video_id
  LEFT JOIN mpd_current_legacy_links l ON l.video_id=s.video_id
  WHERE s.video_id=$1 AND s.tenant_id=$2 AND EXISTS(SELECT 1 FROM mpd_managed_workspaces w WHERE w.organization_id=$3 AND w.tenant_id=s.tenant_id) AND (v.organization_id=$3 OR s.deleted_at IS NOT NULL)`, id, a.cfg.TenantID, a.cfg.WorkspaceID).
-		Scan(&m.VideoID, &m.OwnerStaffID, &m.TenantID, &m.MediaVersion, &m.Status, &m.Published, &m.PublishedAt, &m.PasswordProtected, &share, &m.AccessMode)
-	if err == nil && m.Published && m.Status != "deleted" && share != "" {
+		Scan(&m.VideoID, &m.OwnerStaffID, &m.TenantID, &m.MediaVersion, &m.Status, &m.Published, &m.PublishedAt, &m.PasswordProtected, &share, &m.accessMode, &currentLegacy)
+	if currentLegacy {
+		m.AccessMode = legacyLinkOnly
+	}
+	if err == nil && m.Published && m.Status != "deleted" && share != "" && !managedLinkBlocked(m.accessMode, m.PasswordProtected, currentLegacy) {
 		m.WatchURL, m.EmbedURL = a.links(share)
 	}
 	return m, err
@@ -136,11 +139,13 @@ func (a *MPDAdapter) currentLinks(ctx context.Context, db database.DBTX, id stri
 		return receipt, nil
 	}
 	var share string
-	var currentLegacy bool
-	if err := db.QueryRow(ctx, `SELECT share_token, EXISTS(SELECT 1 FROM mpd_current_legacy_links WHERE video_id=$1) FROM videos WHERE id=$1`, id).Scan(&share, &currentLegacy); err != nil {
+	var protected, currentLegacy bool
+	if err := db.QueryRow(ctx, `SELECT share_token,share_password IS NOT NULL,
+		EXISTS(SELECT 1 FROM mpd_current_legacy_links WHERE video_id=$1) FROM videos WHERE id=$1`, id).
+		Scan(&share, &protected, &currentLegacy); err != nil {
 		return nil, err
 	}
-	if m.AccessMode == legacyLinkOnly && !currentLegacy {
+	if managedLinkBlocked(m.AccessMode, protected, currentLegacy) {
 		return nil, errMutationRefused{409, "stale publication receipt"}
 	}
 	var err error
@@ -265,7 +270,7 @@ func (a *MPDAdapter) mutate(w http.ResponseWriter, r *http.Request, operation st
 			FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.id=$1`, id).Scan(&ready, &protected, &admitted); err != nil {
 			return nil, err
 		}
-		if *request.Published && (!ready || admitted || a.cfg.RequirePassword && !protected) {
+		if *request.Published && (!ready || admitted || !protected) {
 			return nil, errMutationRefused{409, "recording must be ready and protected before publication"}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE mpd_video_state SET published=$2,published_at=CASE WHEN $2 THEN COALESCE(published_at,now()) ELSE NULL END WHERE video_id=$1`, id, *request.Published); err != nil {

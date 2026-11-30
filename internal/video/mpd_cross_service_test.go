@@ -45,7 +45,7 @@ func TestMPDCrossServiceHarness(t *testing.T) {
 	defer server.Close()
 	h := NewHandler(pool, newMemStorage(map[string]string{"synthetic.mp4": "synthetic"}), server.URL, 1000000, 0, 0, 0, "synthetic-hmac-key", true)
 	sum := sha256.Sum256([]byte(strings.Repeat("s", 32)))
-	adapter := h.MPDAdapter(MPDServiceConfig{Enabled: true, WorkspaceID: org, TenantID: tenant, TokenHashes: []string{hex.EncodeToString(sum[:])}, RequirePassword: true})
+	adapter := h.MPDAdapter(MPDServiceConfig{Enabled: true, WorkspaceID: org, TenantID: tenant, TokenHashes: []string{hex.EncodeToString(sum[:])}})
 	router.Route("/api/integrations/mpd/videos", func(r chi.Router) {
 		r.Use(adapter.Authenticate)
 		r.Get("/{videoId}", adapter.Metadata)

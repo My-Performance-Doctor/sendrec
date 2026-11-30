@@ -28,8 +28,7 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 		}
 		managedTokens := map[string]bool{}
 		if strings.Contains(r.URL.Path, "/playlist/") {
-			rows, err := h.db.Query(r.Context(), `SELECT v.share_token,s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at,
-				EXISTS(SELECT 1 FROM mpd_vimeo_imports i WHERE i.video_id=v.id AND v.share_password IS NULL)
+			rows, err := h.db.Query(r.Context(), `SELECT v.share_token,s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at,s.access_mode
 				FROM playlists p JOIN playlist_videos pv ON pv.playlist_id=p.id JOIN videos v ON v.id=pv.video_id
 				JOIN mpd_video_state s ON s.video_id=v.id WHERE p.share_token=$1`, token)
 			if err != nil {
@@ -42,14 +41,15 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 				var published bool
 				var deleted *time.Time
 				var password *string
-				var email, imported bool
+				var email bool
 				var expires *time.Time
-				if rows.Scan(&share, &published, &deleted, &password, &email, &expires, &imported) != nil {
+				var mode string
+				if rows.Scan(&share, &published, &deleted, &password, &email, &expires, &mode) != nil {
 					httputil.WriteError(w, 503, "access unavailable")
 					return
 				}
 				managedTokens[share] = true
-				if imported || patientLinkClosed(published, deleted, expires, time.Now()) != "" {
+				if managedLinkBlocked(mode, password != nil, false) || patientLinkClosed(published, deleted, expires, time.Now()) != "" {
 					httputil.WriteError(w, 403, "a playlist recording requires individual access")
 					return
 				}
@@ -82,7 +82,7 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 				w.Header().Set("Cache-Control", "private, no-store")
 				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 				if patientLinkClosed(published, deleted, expires, time.Now()) != "" ||
-					(mode == legacyLinkOnly || password == nil) && !currentLegacy {
+					managedLinkBlocked(mode, password != nil, currentLegacy) {
 					// The link itself, short or long, is opened by a person, so it gets a page, not JSON.
 					if r.URL.Path == "/watch/"+token || r.URL.Path == "/"+token {
 						writeMPDUnavailablePage(w, r, 404)
@@ -102,6 +102,13 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), mpdManagedTokensKey{}, managedTokens)))
 	})
+}
+
+func managedLinkBlocked(mode string, protected, currentLegacy bool) bool {
+	if mode == legacyLinkOnly {
+		return !currentLegacy
+	}
+	return !protected
 }
 
 // Why the patient watch gate refuses a managed recording's link.

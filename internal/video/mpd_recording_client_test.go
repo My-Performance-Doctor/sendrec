@@ -148,7 +148,7 @@ func TestMPDStandaloneRecordingClientHTTP(t *testing.T) {
 			storage := &recordingHTTPStorage{memStorage: newMemStorage(map[string]string{}), origin: server.URL, types: map[string]string{}, grants: map[string]recordingObjectGrant{}}
 			h := NewHandler(db, storage, server.URL, 1000000, 0, 0, 0, "synthetic-key", false)
 			h.BoundMPDMediaURLs()
-			media := h.MPDMedia(identity, MPDServiceConfig{Enabled: true, WorkspaceID: org, TenantID: principal.TenantID, RequirePassword: true}, nil)
+			media := h.MPDMedia(identity, MPDServiceConfig{Enabled: true, WorkspaceID: org, TenantID: principal.TenantID}, nil)
 			router.Method("PUT", "/objects/{proof}", storage)
 			router.Method("GET", "/objects/{proof}", storage)
 			router.Group(func(r chi.Router) {
@@ -360,7 +360,7 @@ func TestMPDStandaloneRecordingClientHTTP(t *testing.T) {
 			}{{mpd.ErrDenied, 403}, {mpd.ErrUnavailable, 503}} {
 				nonce := fmt.Sprintf("synthetic-refused-%d-nonce", refusal.want)
 				handoff := call("POST", "/api/videos/"+id+"/mpd/preview", fmt.Sprintf(`{"origin":%q,"nonce":%q}`, server.URL, nonce), "synthetic-staff", 201)
-				refusing := h.MPDMedia(refusingIdentity{refusal.err}, MPDServiceConfig{Enabled: true, WorkspaceID: org, TenantID: principal.TenantID, RequirePassword: true}, nil)
+				refusing := h.MPDMedia(refusingIdentity{refusal.err}, MPDServiceConfig{Enabled: true, WorkspaceID: org, TenantID: principal.TenantID}, nil)
 				request := httptest.NewRequest("POST", "/api/mpd/preview/redeem", strings.NewReader(fmt.Sprintf(`{"handoff":%q,"nonce":%q,"parentOrigin":%q}`, handoff["handoff"], nonce, server.URL)))
 				request.Header.Set("Origin", server.URL)
 				recorder := httptest.NewRecorder()
@@ -386,6 +386,7 @@ func TestMPDStandaloneRecordingClientHTTP(t *testing.T) {
 			if renewal := call("GET", "/api/mpd/preview/media", "", previewToken, 200); renewal["linkState"] != "Patients can't open the link" {
 				t.Fatalf("renewal link state: %v", renewal["linkState"])
 			}
+			mustExec(t, db, `UPDATE videos SET share_password='synthetic-hash' WHERE id=$1`, id)
 			mustExec(t, db, `UPDATE mpd_video_state SET published=true,published_at=now() WHERE video_id=$1`, id)
 			mustExec(t, db, `UPDATE videos SET share_expires_at=now()-interval '1 hour',email_gate_enabled=true WHERE id=$1`, id)
 			if renewal := call("GET", "/api/mpd/preview/media", "", previewToken, 200); renewal["linkState"] != "The patient link has expired" {

@@ -183,7 +183,8 @@ func TestMPDLegacyRenewalDenials(t *testing.T) {
 		{"wrong tenant", `UPDATE mpd_video_state SET legacy_link_tenant=gen_random_uuid() WHERE video_id=$1`},
 		{"wrong version", `UPDATE mpd_video_state SET legacy_link_version=legacy_link_version+1 WHERE video_id=$1`},
 		{"unpublished", ""},
-		{"expired", `UPDATE videos SET share_expires_at=now()-interval '1 second' WHERE id=$1`},
+		{"expired", `UPDATE videos SET share_expires_at=now()+interval '1 second' WHERE id=$1`},
+		{"expired by staff", `UPDATE videos SET share_expires_at=now() WHERE id=$1`},
 		{"deleted", `UPDATE videos SET status='deleted' WHERE id=$1`},
 		{"media changed", `UPDATE videos SET status='processing' WHERE id=$1`},
 		{"password added", `UPDATE videos SET share_password='synthetic-protected' WHERE id=$1`},
@@ -205,7 +206,17 @@ func TestMPDLegacyRenewalDenials(t *testing.T) {
 			} else {
 				mustExec(t, db, c.sql, id)
 			}
+			if c.name == "expired" {
+				time.Sleep(time.Second)
+				if !exists(t, db, `SELECT 1 FROM videos WHERE id=$1 AND share_token=$2 AND share_expires_at<now()`, id, token) {
+					t.Fatal("expired fixture lost its token before expiry")
+				}
+			}
 			checkRenewDenial(t, h, token)
+			if c.name == "expired" || c.name == "expired by staff" {
+				mustExec(t, db, `UPDATE videos SET share_expires_at=NULL WHERE id=$1`, id)
+				checkRenewDenial(t, h, token)
+			}
 			if c.name == "media changed" {
 				mustExec(t, db, `UPDATE videos SET status='ready' WHERE id=$1`, id)
 				if m := metadataRead(a, id); m["published"] != false || m["accessMode"] != nil {
@@ -239,11 +250,13 @@ func TestMPDLegacySchemaRollbackRetiresActiveLink(t *testing.T) {
 
 func TestMPDOrdinaryPublicationCannotGrantLegacyMode(t *testing.T) {
 	db, h, a, id, token := seedLegacyLink(t)
-	a.cfg.RequirePassword = false
+	t.Setenv("MPD_REQUIRE_PASSWORD", "false")
 	w := adapterRequest(a, id, "publication", `{"mediaVersion":1,"published":true}`, "1", "ordinary")
-	m := readLegacyResponse(t, w, 200)
-	if m.AccessMode != "" {
-		t.Fatal("disabled ordinary guard selected legacy mode")
+	readLegacyResponse(t, w, 409)
+	// An older binary with its guard off could already have set this flag.
+	mustExec(t, db, `UPDATE mpd_video_state SET published=true WHERE video_id=$1`, id)
+	if m := metadataRead(a, id); m["accessMode"] != nil || m["watchUrl"] != nil || m["embedUrl"] != nil {
+		t.Fatal("metadata advertised a passwordless recording without a grant")
 	}
 	checkRenewDenial(t, h, token)
 	if !exists(t, db, `SELECT 1 FROM mpd_video_state WHERE video_id=$1 AND access_mode='password_required'`, id) {

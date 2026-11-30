@@ -210,7 +210,6 @@ func main() {
 		WorkspaceID:                  os.Getenv("MPD_WORKSPACE_ID"),
 		TenantID:                     os.Getenv("MPD_TENANT_ID"),
 		TokenHashes:                  splitConfigured("MPD_SERVICE_TOKEN_HASHES"),
-		RequirePassword:              strictBool("MPD_REQUIRE_PASSWORD", true),
 		LegacyPublicationTokenHashes: splitConfigured("MPD_LEGACY_PUBLICATION_TOKEN_HASHES"),
 		ProcessingProgress:           strictBool("MPD_PROCESSING_PROGRESS_ENABLED", false),
 		WatchShare:                   strictBool("MPD_WATCH_SHARE_ENABLED", false),

@@ -62,12 +62,15 @@ CREATE TRIGGER mpd_retire_legacy_link_trigger BEFORE UPDATE OF published,deleted
 CREATE FUNCTION mpd_legacy_link_video_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF (NEW.status<>'ready' OR NEW.media_version<>OLD.media_version OR
-     NEW.share_password IS NOT NULL OR NEW.email_gate_enabled)
+     NEW.share_password IS NOT NULL OR NEW.email_gate_enabled OR
+     (NEW.share_expires_at IS DISTINCT FROM OLD.share_expires_at AND
+      (OLD.share_expires_at<=clock_timestamp() OR NEW.share_expires_at<=clock_timestamp())))
     AND EXISTS (SELECT 1 FROM mpd_video_state WHERE video_id=OLD.id AND access_mode='legacy_link_only') THEN
   NEW.share_token := mpd_new_legacy_share_token();
   UPDATE mpd_video_state SET published=false,published_at=NULL WHERE video_id=OLD.id;
  END IF;
  RETURN NEW;
 END $$;
-CREATE TRIGGER mpd_legacy_link_video_change_trigger BEFORE UPDATE OF status,media_version,share_password,email_gate_enabled ON videos
+CREATE TRIGGER mpd_legacy_link_video_change_trigger
+ BEFORE UPDATE OF status,media_version,share_password,email_gate_enabled,share_expires_at ON videos
  FOR EACH ROW EXECUTE FUNCTION mpd_legacy_link_video_change();
