@@ -362,11 +362,11 @@ func (h *Handler) UploadTranscript(w http.ResponseWriter, r *http.Request) {
 	videoID := chi.URLParam(r, "id")
 
 	where, args := orgRowFilter(r.Context(), videoID, nil, "AND status = 'ready'")
-	var userID, shareToken string
+	var userID, assetStem string
 	var version int
 	if err := h.db.QueryRow(r.Context(),
-		`SELECT user_id, share_token, media_version FROM videos WHERE `+where, args...,
-	).Scan(&userID, &shareToken, &version); err != nil {
+		`SELECT user_id, `+recordingAssetStem+`, media_version FROM videos WHERE `+where, args...,
+	).Scan(&userID, &assetStem, &version); err != nil {
 		httputil.WriteError(w, http.StatusNotFound, "video not found")
 		return
 	}
@@ -418,7 +418,7 @@ func (h *Handler) UploadTranscript(w http.ResponseWriter, r *http.Request) {
 
 	// Under a key of its own and only for the content it was written for, like
 	// a generated transcript. #327.
-	transcriptKey := replacementFileKey(transcriptFileKey(userID, shareToken), ".vtt")
+	transcriptKey := replacementFileKey(transcriptFileKey(userID, assetStem), ".vtt")
 	if err := recordReplacementAttempt(r.Context(), h.db, transcriptKey); err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "could not store transcript")
 		return

@@ -207,6 +207,7 @@ func (h *Handler) AnalyticsDashboard(w http.ResponseWriter, r *http.Request) {
 		 LEFT JOIN video_views vv ON vv.video_id = v.id AND vv.created_at >= $2
 		 LEFT JOIN view_milestones vm ON vm.video_id = v.id
 		 WHERE %s AND v.status != 'deleted'
+		   AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=v.id)
 		 GROUP BY v.id, v.title, v.share_token, v.thumbnail_key
 		 ORDER BY views DESC
 		 LIMIT 10`, ownerFilter),

@@ -27,8 +27,12 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 			return
 		}
 		managedTokens := map[string]bool{}
+		currentLegacy := false
 		if strings.Contains(r.URL.Path, "/playlist/") {
-			rows, err := h.db.Query(r.Context(), `SELECT v.share_token,s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at FROM playlists p JOIN playlist_videos pv ON pv.playlist_id=p.id JOIN videos v ON v.id=pv.video_id JOIN mpd_video_state s ON s.video_id=v.id WHERE p.share_token=$1`, token)
+			rows, err := h.db.Query(r.Context(), `SELECT v.share_token,s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at
+				FROM playlists p JOIN playlist_videos pv ON pv.playlist_id=p.id JOIN videos v ON v.id=pv.video_id
+				JOIN mpd_video_state s ON s.video_id=v.id WHERE p.share_token=$1
+				AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=v.id)`, token)
 			if err != nil {
 				httputil.WriteError(w, 503, "access unavailable")
 				return
@@ -46,7 +50,7 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 					return
 				}
 				managedTokens[share] = true
-				if patientLinkClosed(published, deleted, expires, time.Now()) != "" {
+				if password == nil || patientLinkClosed(published, deleted, expires, time.Now()) != "" {
 					httputil.WriteError(w, 403, "a playlist recording requires individual access")
 					return
 				}
@@ -64,7 +68,12 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 			var password *string
 			var email bool
 			var expires *time.Time
-			err := h.db.QueryRow(r.Context(), `SELECT s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.share_token=$1`, token).Scan(&published, &deleted, &password, &email, &expires)
+			var mode string
+			err := h.db.QueryRow(r.Context(), `SELECT s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at,
+				s.access_mode,CASE WHEN s.access_mode='legacy_link_only'
+				THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=v.id) ELSE false END
+				FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.share_token=$1`, token).
+				Scan(&published, &deleted, &password, &email, &expires, &mode, &currentLegacy)
 			if err != nil && err != pgx.ErrNoRows {
 				httputil.WriteError(w, 503, "access unavailable")
 				return
@@ -72,7 +81,9 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 			if err == nil {
 				managedTokens[token] = true
 				w.Header().Set("Cache-Control", "private, no-store")
-				if patientLinkClosed(published, deleted, expires, time.Now()) != "" {
+				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+				if patientLinkClosed(published, deleted, expires, time.Now()) != "" ||
+					managedLinkBlocked(mode, password != nil, currentLegacy) {
 					// The link itself, short or long, is opened by a person, so it gets a page, not JSON.
 					if r.URL.Path == "/watch/"+token || r.URL.Path == "/"+token {
 						writeMPDUnavailablePage(w, r, 404)
@@ -90,8 +101,19 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 				}
 			}
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), mpdManagedTokensKey{}, managedTokens)))
+		ctx := context.WithValue(r.Context(), mpdManagedTokensKey{}, managedTokens)
+		if currentLegacy {
+			ctx = context.WithValue(ctx, legacyLinkRequestKey{}, true)
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func managedLinkBlocked(mode string, protected, currentLegacy bool) bool {
+	if mode == legacyLinkOnly {
+		return !currentLegacy
+	}
+	return !protected
 }
 
 // Why the patient watch gate refuses a managed recording's link.
@@ -117,6 +139,12 @@ func patientLinkClosed(published bool, deleted, expires *time.Time, now time.Tim
 
 type mpdManagedTokensKey struct{}
 type mpdKnownObjectsKey struct{}
+type legacyLinkRequestKey struct{}
+
+func legacyLinkRequest(ctx context.Context) bool {
+	legacy, _ := ctx.Value(legacyLinkRequestKey{}).(bool)
+	return legacy
+}
 
 func managedShare(ctx context.Context, token string) bool {
 	tokens, _ := ctx.Value(mpdManagedTokensKey{}).(map[string]bool)

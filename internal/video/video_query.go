@@ -276,7 +276,8 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		      FROM playlist_videos pv JOIN playlists p ON p.id = pv.playlist_id
 		      WHERE pv.video_id = v.id), '[]'::json) AS playlists_json
 		 FROM videos v
-		 WHERE v.status != 'deleted'`
+		 WHERE v.status != 'deleted'
+		   AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=v.id)`
 
 	_, managedRequest := mpd.PrincipalFromContext(r.Context())
 	if managedRequest {

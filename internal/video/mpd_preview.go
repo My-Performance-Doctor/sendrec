@@ -265,16 +265,19 @@ func recordedLabel(at time.Time, zone *time.Location) string {
 }
 
 // previewLinkState says, for the preview header, whether patients can open the recording's link,
-// by the patient watch gate's own rule (patientLinkClosed), and the gates they pass on the way. The
+// using the patient watch gate's publication and access rules. The
 // preview shows only recordings that are not deleted. An unpublished link may never have been sent
 // or may have been taken down: publication clears published_at and keeps no history, so it does not
 // say "yet".
 func previewLinkState(metadata MPDMetadata, expires *time.Time, emailGate bool, now time.Time) string {
-	switch patientLinkClosed(metadata.Published, nil, expires, now) {
+	switch patientLinkClosed(metadata.Published || metadata.legacyWasPublished, nil, expires, now) {
 	case linkUnpublished:
 		return "Patients can't open the link"
 	case linkExpired:
 		return "The patient link has expired"
+	}
+	if metadata.recipientLinkClosed {
+		return "Patients can't open the link"
 	}
 	text := "Patients can open the link"
 	if metadata.PasswordProtected {
@@ -396,14 +399,12 @@ func (m *MPDMedia) Publish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
-	var version int
-	var protected, ready bool
-	err = tx.QueryRow(r.Context(), `SELECT s.media_version,v.share_password IS NOT NULL,v.status='ready' FROM mpd_video_state s JOIN videos v ON v.id=s.video_id WHERE s.video_id=$1 AND s.deleted_at IS NULL FOR UPDATE OF s,v`, id).Scan(&version, &protected, &ready)
-	if err != nil || version != input.MediaVersion || input.Published && (!ready || m.Config.RequirePassword && !protected) {
-		httputil.WriteError(w, 409, "set a password and wait for processing before publishing")
+	err = publishManaged(r.Context(), tx, id, input.MediaVersion, input.Published)
+	var refused errMutationRefused
+	if errors.As(err, &refused) {
+		httputil.WriteError(w, refused.status, refused.message)
 		return
 	}
-	_, err = tx.Exec(r.Context(), `UPDATE mpd_video_state SET published=$2,published_at=CASE WHEN $2 THEN COALESCE(published_at,now()) ELSE NULL END WHERE video_id=$1`, id, input.Published)
 	if err == nil {
 		err = tx.Commit(r.Context())
 	}
@@ -411,5 +412,5 @@ func (m *MPDMedia) Publish(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 503, "publication unavailable")
 		return
 	}
-	httputil.WriteJSON(w, 200, map[string]any{"published": input.Published, "mediaVersion": version})
+	httputil.WriteJSON(w, 200, map[string]any{"published": input.Published, "mediaVersion": input.MediaVersion})
 }

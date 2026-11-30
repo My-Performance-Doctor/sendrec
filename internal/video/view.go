@@ -40,6 +40,8 @@ func (h *Handler) recordViewAsync(r *http.Request, p viewParams) {
 		); err != nil {
 			slog.Error("failed to record view", "video_id", p.videoID, "error", err)
 		}
-		h.resolveAndNotify(ctx, p.videoID, p.ownerID, p.ownerEmail, p.ownerName, p.title, p.shareToken, p.viewerUserID, p.viewNotification)
+		if !legacyLinkRequest(r.Context()) {
+			h.resolveAndNotify(ctx, p.videoID, p.ownerID, p.ownerEmail, p.ownerName, p.title, p.shareToken, p.viewerUserID, p.viewNotification)
+		}
 	}()
 }

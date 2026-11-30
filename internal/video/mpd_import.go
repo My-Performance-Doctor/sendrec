@@ -52,6 +52,11 @@ var vimeoID = regexp.MustCompile(`^[0-9]{1,20}$`)
 // importKey is where the download job puts a Vimeo video's file.
 func importKey(vimeo string) string { return "imports/vimeo/" + vimeo + ".mp4" }
 
+// An imported video's share token can authorize playback by itself. Keep it
+// out of new asset keys, which can appear in storage diagnostics.
+const recordingAssetStem = `CASE WHEN EXISTS(SELECT 1 FROM mpd_vimeo_imports i WHERE i.video_id=videos.id)
+ THEN videos.id::text ELSE share_token END`
+
 // importTitle names an imported video without anything from Vimeo: Vimeo titles can
 // identify patients, and mpd-api keeps the report's own title.
 const importTitle = "MPD result video"
@@ -203,8 +208,8 @@ func (i *MPDImporter) create(ctx context.Context, req importRequest, key string,
 		Scan(&res.VideoID, &res.MediaVersion); err != nil {
 		return importResponse{}, err
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO mpd_vimeo_imports (vimeo_video_id, video_id) VALUES ($1, $2)
-		ON CONFLICT (vimeo_video_id) DO NOTHING`, req.VimeoVideoID, res.VideoID)
+	tag, err := tx.Exec(ctx, `INSERT INTO mpd_vimeo_imports (vimeo_video_id, video_id, imported_media_version) VALUES ($1, $2, $3)
+		ON CONFLICT (vimeo_video_id) DO NOTHING`, req.VimeoVideoID, res.VideoID, res.MediaVersion)
 	if err != nil {
 		return importResponse{}, err
 	}

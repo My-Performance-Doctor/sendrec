@@ -132,6 +132,8 @@ Before any operator-run teardown, list the stack resources, verify backups and e
 
 ## Production preparation
 
+Legacy link-only publication for SNDR-1 stays off by default. Once the matching mpd-api can read the `accessMode` field, put `MPD_LEGACY_PUBLICATION_TOKEN_HASHES` in the integration Secrets Manager JSON and set `mpdLegacyPublication=true` in the approved environment context. The field holds SHA-256 hex verifiers for the separate operator token. Disabling operator admission leaves previously admitted links subject to their persisted policy. Use fenced revoke to retire those links. See OpenSpec `legacy-link-only-access`.
+
 The optional production stack and immutable release controls are documented in [the production runbook](../docs/production/README.md). Production runs the number of application tasks named by the required `productionTaskCount` input (1 to 4, normally 2), with integration flags disabled by default.
 
 ## Deployment pipeline

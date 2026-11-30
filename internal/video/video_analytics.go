@@ -122,7 +122,7 @@ func (h *Handler) RecordCTAClick(w http.ResponseWriter, r *http.Request) {
 		); err != nil {
 			slog.Error("video: failed to record CTA click", "video_id", videoID, "error", err)
 		}
-		if h.webhookClient != nil {
+		if h.webhookClient != nil && !legacyLinkRequest(r.Context()) {
 			var ownerID, ctaTitle string
 			if err := h.db.QueryRow(ctx,
 				`SELECT user_id, title FROM videos WHERE id = $1`, videoID,
@@ -179,7 +179,7 @@ func (h *Handler) RecordMilestone(w http.ResponseWriter, r *http.Request) {
 		); err != nil {
 			slog.Error("video: failed to record milestone", "video_id", videoID, "error", err)
 		}
-		if h.webhookClient != nil {
+		if h.webhookClient != nil && !legacyLinkRequest(r.Context()) {
 			var ownerID, milestoneTitle string
 			if err := h.db.QueryRow(ctx,
 				`SELECT user_id, title FROM videos WHERE id = $1`, videoID,

@@ -64,6 +64,7 @@ func TestMPDMediaScopePersistsWithoutFeatureFlags(t *testing.T) {
 			t.Fatalf("disposition %s expiry %s", c.key, got)
 		}
 	}
+	mustExec(t, db, `UPDATE videos SET share_password='synthetic-hash' WHERE id=$1`, id)
 	mustExec(t, db, `UPDATE mpd_video_state SET published=true WHERE video_id=$1`, id)
 	// No enabled MPD handler/config is needed for persisted public policy.
 	for _, token := range []string{share, "legacy-token"} {
@@ -122,7 +123,7 @@ func TestMPDManagedListLoadsStateOnce(t *testing.T) {
 }
 
 func TestMPDMixedPlaylistScopesEachPersistedRecording(t *testing.T) {
-	db, h, _, id, _ := seedManagedAdapter(t)
+	db, h, _, id, share := seedManagedAdapter(t)
 	ctx := context.Background()
 	var owner, legacy, playlist string
 	if err := db.QueryRow(ctx, `INSERT INTO users(email,password,name) VALUES('legacy@example.test','','Legacy') RETURNING id`).Scan(&owner); err != nil {
@@ -135,11 +136,14 @@ func TestMPDMixedPlaylistScopesEachPersistedRecording(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustExec(t, db, `INSERT INTO playlist_videos(playlist_id,video_id,position) VALUES($1,$2,0),($1,$3,1)`, playlist, id, legacy)
+	const passwordHash = "synthetic-hash"
+	mustExec(t, db, `UPDATE videos SET share_password=$2 WHERE id=$1`, id, passwordHash)
 	mustExec(t, db, `UPDATE mpd_video_state SET published=true WHERE video_id=$1`, id)
 	store := &expiryStorage{mockStorage: &mockStorage{}}
 	h.storage = store
 	h.BoundMPDMediaURLs()
 	req := withURLParam(httptest.NewRequest("GET", "/watch/playlist/mixed-token", nil), "shareToken", "mixed-token")
+	req.AddCookie(&http.Cookie{Name: watchCookieName(share), Value: signWatchCookie(h.hmacSecret, share, passwordHash)})
 	rec := httptest.NewRecorder()
 	h.MPDPublicAccess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		items, err := h.loadPlaylistVideos(r.Context(), playlist)

@@ -99,3 +99,23 @@ func TestSlogMiddleware_LogsNon200Status(t *testing.T) {
 		t.Errorf("expected log to contain status=404, got: %s", output)
 	}
 }
+
+func TestLoggedPathRedactsPublicShareTokens(t *testing.T) {
+	for _, c := range []struct{ path, want string }{
+		{"/abcdefghijklmnop", "/{redacted}"},
+		{"/ABCDEFGHIJKLMNOPqrstuv/", "/{redacted}"},
+		{"/abcdefghijklmnop/missing", "/{redacted}"},
+		{"/watch/synthetic-token", "/watch/{redacted}"},
+		{"/embed/synthetic-token", "/embed/{redacted}"},
+		{"/api/watch/synthetic-token/renew", "/api/watch/{redacted}/renew"},
+		{"/api/watch/synthetic-token/verify", "/api/watch/{redacted}/verify"},
+		{"/api/watch/synthetic-token/unknown", "/api/watch/{redacted}"},
+		{"/watch/playlist/synthetic-token", "/watch/playlist/{redacted}"},
+		{"/api/videos/synthetic-token/oembed", "/api/videos/{redacted}/oembed"},
+		{"/api/ready", "/api/ready"},
+	} {
+		if got := loggedPath(c.path); got != c.want {
+			t.Errorf("loggedPath(%q) = %q, want %q", c.path, got, c.want)
+		}
+	}
+}

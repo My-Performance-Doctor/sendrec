@@ -149,21 +149,29 @@ func TestPreviewLinkStateFollowsThePatientGate(t *testing.T) {
 		name      string
 		published bool
 		password  bool
+		mode      string
+		grant     string
 		expires   *time.Time
 		emailGate bool
 		want      string
 	}{
-		{"never published or taken down", false, true, nil, false, "Patients can't open the link"},
-		{"unpublished and expired", false, true, &past, true, "Patients can't open the link"},
-		{"published", true, false, nil, false, "Patients can open the link"},
-		{"published with code", true, true, &future, false, "Patients can open the link with their code"},
-		{"published with code and email", true, true, nil, true, "Patients can open the link with their code after giving their email"},
-		{"expired", true, true, &past, true, "The patient link has expired"},
+		{"never published or taken down", false, true, "", "", nil, false, "Patients can't open the link"},
+		{"unpublished and expired", false, true, "", "", &past, true, "Patients can't open the link"},
+		{"published without a code or grant", true, false, "", "", nil, false, "Patients can't open the link"},
+		{"published with current legacy grant", true, false, legacyLinkOnly, legacyLinkOnly, nil, false, "Patients can open the link"},
+		{"published with stale legacy grant", true, false, legacyLinkOnly, "", nil, false, "Patients can't open the link"},
+		{"published with code", true, true, "", "", &future, false, "Patients can open the link with their code"},
+		{"published with code and email", true, true, "", "", nil, true, "Patients can open the link with their code after giving their email"},
+		{"expired", true, true, "", "", &past, true, "The patient link has expired"},
 	} {
-		got := previewLinkState(MPDMetadata{Published: c.published, PasswordProtected: c.password}, c.expires, c.emailGate, now)
+		got := previewLinkState(MPDMetadata{Published: c.published, PasswordProtected: c.password, recipientLinkClosed: managedLinkBlocked(c.mode, c.password, c.grant == legacyLinkOnly)}, c.expires, c.emailGate, now)
 		if got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+	expiredLegacy := MPDMetadata{recipientLinkClosed: true, legacyWasPublished: true}
+	if got := previewLinkState(expiredLegacy, &past, false, now); got != "The patient link has expired" {
+		t.Fatalf("expired legacy link state = %q", got)
 	}
 }
 
@@ -183,7 +191,7 @@ func TestStaffEndpointsRefuseAGoneRecordingAsBefore(t *testing.T) {
 		{"create preview", http.MethodPost, "preview unavailable", mpd.Capabilities{Read: true}, func(m *MPDMedia) http.HandlerFunc { return m.CreatePreview }},
 		{"publish", http.MethodPut, "publication denied", mpd.Capabilities{ManageWorkspace: true}, func(m *MPDMedia) http.HandlerFunc { return m.Publish }},
 	}
-	metadataColumns := []string{"video_id", "owner_staff_id", "tenant_id", "media_version", "status", "published", "published_at", "password_protected", "share_token"}
+	metadataColumns := []string{"video_id", "owner_staff_id", "tenant_id", "media_version", "status", "published", "published_at", "password_protected", "share_token", "access_mode", "current_legacy"}
 	for _, endpoint := range endpoints {
 		for _, gone := range []string{"unknown", "deleted", "no capability"} {
 			t.Run(endpoint.name+"/"+gone, func(t *testing.T) {
@@ -198,7 +206,7 @@ func TestStaffEndpointsRefuseAGoneRecordingAsBefore(t *testing.T) {
 					mock.ExpectQuery("FROM mpd_video_state").WithArgs(pgxmock.AnyArg(), pgxmock.AnyArg(), pgxmock.AnyArg()).WillReturnError(pgx.ErrNoRows)
 				case "deleted":
 					mock.ExpectQuery("FROM mpd_video_state").WithArgs(pgxmock.AnyArg(), pgxmock.AnyArg(), pgxmock.AnyArg()).WillReturnRows(pgxmock.NewRows(metadataColumns).
-						AddRow("synthetic-video", "synthetic-staff", "synthetic-tenant", 1, "deleted", false, (*time.Time)(nil), false, ""))
+						AddRow("synthetic-video", "synthetic-staff", "synthetic-tenant", 1, "deleted", false, (*time.Time)(nil), false, "", "password_required", false))
 				default:
 					// No query is expected: the capability is checked first.
 					caps = mpd.Capabilities{}

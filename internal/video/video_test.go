@@ -2925,7 +2925,7 @@ func TestTrim_Success(t *testing.T) {
 	handler := NewHandler(mock, storage, testBaseURL, 0, 0, 0, 0, testJWTSecret, false)
 	videoID := "video-123"
 
-	mock.ExpectQuery(`SELECT duration, file_key, share_token, status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
+	mock.ExpectQuery(`SELECT duration, file_key, CASE WHEN.*status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
 		WithArgs(videoID, testUserID).
 		WillReturnRows(pgxmock.NewRows([]string{"duration", "file_key", "share_token", "status", "content_type", "user_id"}).
 			AddRow(120, "recordings/user/video.webm", "abc123defghi", "ready", "video/webm", testUserID))
@@ -2961,7 +2961,7 @@ func TestTrim_VideoNotFound(t *testing.T) {
 	handler := NewHandler(mock, storage, testBaseURL, 0, 0, 0, 0, testJWTSecret, false)
 	videoID := "nonexistent-id"
 
-	mock.ExpectQuery(`SELECT duration, file_key, share_token, status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
+	mock.ExpectQuery(`SELECT duration, file_key, CASE WHEN.*status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
 		WithArgs(videoID, testUserID).
 		WillReturnError(pgx.ErrNoRows)
 
@@ -2992,7 +2992,7 @@ func TestTrim_VideoNotReady(t *testing.T) {
 	handler := NewHandler(mock, storage, testBaseURL, 0, 0, 0, 0, testJWTSecret, false)
 	videoID := "video-123"
 
-	mock.ExpectQuery(`SELECT duration, file_key, share_token, status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
+	mock.ExpectQuery(`SELECT duration, file_key, CASE WHEN.*status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
 		WithArgs(videoID, testUserID).
 		WillReturnRows(pgxmock.NewRows([]string{"duration", "file_key", "share_token", "status", "content_type", "user_id"}).
 			AddRow(120, "recordings/user/video.webm", "abc123defghi", "processing", "video/webm", testUserID))
@@ -3089,7 +3089,7 @@ func TestTrim_EndBeyondDuration(t *testing.T) {
 	handler := NewHandler(mock, storage, testBaseURL, 0, 0, 0, 0, testJWTSecret, false)
 	videoID := "video-123"
 
-	mock.ExpectQuery(`SELECT duration, file_key, share_token, status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
+	mock.ExpectQuery(`SELECT duration, file_key, CASE WHEN.*status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
 		WithArgs(videoID, testUserID).
 		WillReturnRows(pgxmock.NewRows([]string{"duration", "file_key", "share_token", "status", "content_type", "user_id"}).
 			AddRow(60, "recordings/user/video.webm", "abc123defghi", "ready", "video/webm", testUserID))
@@ -3117,7 +3117,7 @@ func TestTrim_TrimTooShort(t *testing.T) {
 	handler := NewHandler(mock, storage, testBaseURL, 0, 0, 0, 0, testJWTSecret, false)
 	videoID := "video-123"
 
-	mock.ExpectQuery(`SELECT duration, file_key, share_token, status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
+	mock.ExpectQuery(`SELECT duration, file_key, CASE WHEN.*status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
 		WithArgs(videoID, testUserID).
 		WillReturnRows(pgxmock.NewRows([]string{"duration", "file_key", "share_token", "status", "content_type", "user_id"}).
 			AddRow(60, "recordings/user/video.webm", "abc123defghi", "ready", "video/webm", testUserID))
@@ -3145,7 +3145,7 @@ func TestTrim_RaceCondition(t *testing.T) {
 	handler := NewHandler(mock, storage, testBaseURL, 0, 0, 0, 0, testJWTSecret, false)
 	videoID := "video-123"
 
-	mock.ExpectQuery(`SELECT duration, file_key, share_token, status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
+	mock.ExpectQuery(`SELECT duration, file_key, CASE WHEN.*status, content_type, user_id FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL`).
 		WithArgs(videoID, testUserID).
 		WillReturnRows(pgxmock.NewRows([]string{"duration", "file_key", "share_token", "status", "content_type", "user_id"}).
 			AddRow(120, "recordings/user/video.webm", "abc123defghi", "ready", "video/webm", testUserID))
@@ -6991,7 +6991,7 @@ func TestUploadTranscript_NotFound(t *testing.T) {
 	videoID := "video-999"
 
 	// Mock SELECT returns no rows
-	mock.ExpectQuery(`SELECT user_id, share_token, media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
+	mock.ExpectQuery(`SELECT user_id, CASE WHEN.*media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
 		WithArgs(videoID, testUserID).
 		WillReturnError(pgx.ErrNoRows)
 
@@ -7024,7 +7024,7 @@ func TestUploadTranscript_HappyPath(t *testing.T) {
 	videoID := "video-123"
 	shareToken := "tok"
 
-	mock.ExpectQuery(`SELECT user_id, share_token, media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
+	mock.ExpectQuery(`SELECT user_id, CASE WHEN.*media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
 		WithArgs(videoID, testUserID).
 		WillReturnRows(pgxmock.NewRows([]string{"user_id", "share_token", "media_version"}).AddRow(testUserID, shareToken, 0))
 
@@ -7098,7 +7098,7 @@ func TestUploadTranscript_RejectsNonVTT(t *testing.T) {
 	videoID := "video-124"
 	shareToken := "tok2"
 
-	mock.ExpectQuery(`SELECT user_id, share_token, media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
+	mock.ExpectQuery(`SELECT user_id, CASE WHEN.*media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
 		WithArgs(videoID, testUserID).
 		WillReturnRows(pgxmock.NewRows([]string{"user_id", "share_token", "media_version"}).AddRow(testUserID, shareToken, 0))
 
@@ -7135,7 +7135,7 @@ func TestUploadTranscript_RejectsOversized(t *testing.T) {
 	videoID := "video-125"
 	shareToken := "tok3"
 
-	mock.ExpectQuery(`SELECT user_id, share_token, media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
+	mock.ExpectQuery(`SELECT user_id, CASE WHEN.*media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
 		WithArgs(videoID, testUserID).
 		WillReturnRows(pgxmock.NewRows([]string{"user_id", "share_token", "media_version"}).AddRow(testUserID, shareToken, 0))
 
@@ -7184,7 +7184,7 @@ func TestUploadTranscript_RejectsOversized_OverRouteCeiling(t *testing.T) {
 	videoID := "video-126"
 	shareToken := "tok4"
 
-	mock.ExpectQuery(`SELECT user_id, share_token, media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
+	mock.ExpectQuery(`SELECT user_id, CASE WHEN.*media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
 		WithArgs(videoID, testUserID).
 		WillReturnRows(pgxmock.NewRows([]string{"user_id", "share_token", "media_version"}).AddRow(testUserID, shareToken, 0))
 

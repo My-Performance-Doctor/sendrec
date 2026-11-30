@@ -27,6 +27,8 @@ final class MpdIntegrationConfig {
     // so it is required in the same way and stays off until the receiving mpd-api accepts both.
     boolean watchShare = requiredSwitch(scope, active, "mpdWatchShare");
     environment.put("MPD_WATCH_SHARE_ENABLED", String.valueOf(watchShare));
+    Object legacyPublication = scope.getNode().tryGetContext("mpdLegacyPublication");
+    boolean legacyEnabled = legacyPublication != null && requiredSwitch(scope, active, "mpdLegacyPublication");
     if (!active) {
       if (scope.getNode().tryGetContext("mpdImportOwnerUserId") != null)
         throw new IllegalArgumentException("mpdImportOwnerUserId needs activateMpdIntegration=true");
@@ -42,6 +44,9 @@ final class MpdIntegrationConfig {
     }
     for (String name : List.of("MPD_COGNITO_CLIENT_SECRET", "MPD_SESSION_ENCRYPTION_KEY", "MPD_SERVICE_TOKEN_HASHES", "MPD_EVENT_SIGNING_KEY")) {
       secrets.put(name, Secret.fromSecretsManager(secret, name));
+    }
+    if (legacyEnabled) {
+      secrets.put("MPD_LEGACY_PUBLICATION_TOKEN_HASHES", Secret.fromSecretsManager(secret, "MPD_LEGACY_PUBLICATION_TOKEN_HASHES"));
     }
     environment.put("MPD_IDENTITY_ENABLED", "true");
     environment.put("MPD_SERVICE_ENABLED", "true");
