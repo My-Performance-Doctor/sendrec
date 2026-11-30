@@ -60,7 +60,6 @@ type MPDMetadata struct {
 	// Only on the metadata read, and only while ProcessingProgress is on;
 	// stored mutation receipts never carry it.
 	Processing *MPDProcessing `json:"processing,omitempty"`
-	Caption    string         `json:"caption,omitempty"`
 }
 
 type MPDAdapter struct {
@@ -100,10 +99,10 @@ func (a *MPDAdapter) Authenticate(next http.Handler) http.Handler {
 	})
 }
 func (a *MPDAdapter) metadata(ctx context.Context, db database.DBTX, id string) (MPDMetadata, error) {
-	return a.readMetadata(ctx, db, id, false)
+	return a.readMetadata(ctx, db, id, nil)
 }
 
-func (a *MPDAdapter) readMetadata(ctx context.Context, db database.DBTX, id string, includeCaption bool) (MPDMetadata, error) {
+func (a *MPDAdapter) readMetadata(ctx context.Context, db database.DBTX, id string, captionShape *string) (MPDMetadata, error) {
 	var m MPDMetadata
 	var share, mode string
 	var currentLegacy bool
@@ -113,14 +112,14 @@ func (a *MPDAdapter) readMetadata(ctx context.Context, db database.DBTX, id stri
  COALESCE(v.share_token,''),s.access_mode,CASE WHEN s.access_mode='legacy_link_only'
  THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=s.video_id) ELSE false END`
 	dest := []any{&m.VideoID, &m.OwnerStaffID, &m.TenantID, &m.MediaVersion, &m.Status, &m.Published, &m.PublishedAt, &m.PasswordProtected, &share, &mode, &currentLegacy}
-	if includeCaption {
+	if captionShape != nil {
 		// Classify the basename in the same snapshot as the media version. The
 		// optional hex suffix is the one replacementFileKey adds to a WebVTT.
 		query += `, CASE
  WHEN s.deleted_at IS NOT NULL OR COALESCE(v.transcript_key,'')='' THEN 'absent'
  WHEN regexp_replace(v.transcript_key,'^.*/','') ~ ('^' || s.video_id::text || '([.][0-9a-f]{12})?[.]vtt$') THEN 'video_uuid'
  ELSE 'other' END`
-		dest = append(dest, &m.Caption)
+		dest = append(dest, captionShape)
 	}
 	query += `
  FROM mpd_video_state s LEFT JOIN videos v ON v.id=s.video_id
@@ -195,7 +194,8 @@ func (a *MPDAdapter) rebase(link *string, paths ...string) (*string, error) {
 	return &rebased, nil
 }
 func (a *MPDAdapter) Metadata(w http.ResponseWriter, r *http.Request) {
-	m, err := a.readMetadata(r.Context(), a.h.db, chi.URLParam(r, "videoId"), r.URL.Query().Get("caption") == "1")
+	var captionShape string
+	m, err := a.readMetadata(r.Context(), a.h.db, chi.URLParam(r, "videoId"), &captionShape)
 	if err != nil {
 		httputil.WriteError(w, 404, "recording unavailable")
 		return
@@ -205,6 +205,7 @@ func (a *MPDAdapter) Metadata(w http.ResponseWriter, r *http.Request) {
 			m.Processing = processingOf(row)
 		}
 	}
+	w.Header().Set("X-MPD-Caption-Shape", captionShape)
 	httputil.WriteJSON(w, 200, m)
 }
 func (a *MPDAdapter) Transcript(w http.ResponseWriter, r *http.Request) {

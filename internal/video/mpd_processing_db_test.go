@@ -44,9 +44,17 @@ func TestMPDMetadataCarriesProcessingOnlyWhenTheSettingIsOn(t *testing.T) {
 	}
 }
 
-func TestMPDMetadataCaptionShapeIsOptIn(t *testing.T) {
+func TestMPDMetadataReturnsCaptionShapeOnlyInHeader(t *testing.T) {
 	db, _, a, id, _ := seedManagedAdapter(t)
 	handler := a.Authenticate(http.HandlerFunc(a.Metadata))
+	metadata, err := a.metadata(context.Background(), db, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalJSON, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name string
 		key  any
@@ -61,23 +69,26 @@ func TestMPDMetadataCaptionShapeIsOptIn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mustExec(t, db, `UPDATE videos SET transcript_key=$2 WHERE id=$1`, id, tc.key)
-			r := withURLParam(httptest.NewRequest("GET", "/api/integrations/mpd/videos/"+id+"?caption=1", nil), "videoId", id)
+			r := withURLParam(httptest.NewRequest("GET", "/api/integrations/mpd/videos/"+id, nil), "videoId", id)
 			r.Header.Set("Authorization", "Bearer "+strings.Repeat("s", 32))
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
 
-			optedIn := map[string]any{}
-			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &optedIn) != nil || optedIn["caption"] != tc.want {
-				t.Fatalf("caption response = %d %s, want %s", w.Code, w.Body.String(), tc.want)
+			if got := w.Header().Get("X-MPD-Caption-Shape"); w.Code != 200 || got != tc.want {
+				t.Fatalf("metadata returned status %d and caption %q, want 200 and %q", w.Code, got, tc.want)
 			}
 			if key, ok := tc.key.(string); ok && key != "" && strings.Contains(w.Body.String(), key) {
 				t.Fatal("metadata returned the caption key")
 			}
-			ordinary := metadataRead(a, id)
-			if _, ok := ordinary["caption"]; ok || len(optedIn) != len(ordinary)+1 {
-				t.Fatalf("caption opt-in changed the default metadata shape: %v", ordinary)
+			if strings.TrimSpace(w.Body.String()) != string(originalJSON) {
+				t.Fatalf("caption metadata changed the existing JSON: %s", w.Body.String())
 			}
 		})
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, withURLParam(httptest.NewRequest("GET", "/api/integrations/mpd/videos/"+id, nil), "videoId", id))
+	if w.Code != 401 || w.Header().Get("X-MPD-Caption-Shape") != "" {
+		t.Fatal("unauthenticated caller received caption shape")
 	}
 }
 

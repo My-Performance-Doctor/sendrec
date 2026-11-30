@@ -4,7 +4,7 @@ The legacy migration operator needs to verify caption naming and match renewal l
 
 ## What Changes
 
-- Add an opt-in caption shape to the authenticated metadata GET.
+- Add an caption-shape response header to the authenticated metadata GET.
 - Add a path fingerprint to admitted legacy link-only renewal logs. Preserve the redacted path and all ordinary responses.
 - Verify the wire fields and log privacy with synthetic fixtures.
 

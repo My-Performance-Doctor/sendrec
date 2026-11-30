@@ -1,18 +1,18 @@
 ## ADDED Requirements
 
-### Requirement: Opt-in caption shape
+### Requirement: Caption-shape response header
 
-The authenticated managed metadata GET SHALL return `caption` only when the caller requests `?caption=1`. The value SHALL be `absent` for no caption object key, `video_uuid` for a WebVTT basename matching the stored video UUID with an optional twelve-digit lowercase hex replacement suffix, or `other` for any other key. The field SHALL contain only the enum.
+The authenticated managed metadata GET SHALL return `X-MPD-Caption-Shape` as a response header. The value SHALL be `absent` for no caption object key, `video_uuid` for a WebVTT basename matching the stored video UUID with an optional twelve-digit lowercase hex replacement suffix, or `other` for any other key. The header SHALL contain only the enum. The response JSON SHALL keep its existing fields.
 
-#### Scenario: A caller opts in
+#### Scenario: An authenticated caller reads metadata
 
-- **WHEN** an authorized caller requests caption shape
-- **THEN** the response adds the enum for the same recording and media version
+- **WHEN** an authorized caller requests metadata
+- **THEN** the response header carries the enum for the same recording and media version
 
 #### Scenario: An existing client reads metadata
 
-- **WHEN** the request omits the opt-in
-- **THEN** the metadata response keeps its existing fields
+- **WHEN** the client validates existing metadata JSON
+- **THEN** the metadata JSON keeps its existing fields
 
 ### Requirement: Correlate admitted legacy renewals
 
