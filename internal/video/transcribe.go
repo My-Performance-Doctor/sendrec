@@ -230,6 +230,19 @@ func processTranscription(ctx context.Context, db database.DBTX, storage ObjectS
 			}
 			return
 		}
+		if errors.Is(err, errWhisperBusy) {
+			// The job waited for Whisper and never ran. Back to the queue: the
+			// worker claims nothing while Whisper is busy, so it starts once
+			// Whisper is free, with a deadline of its own.
+			slog.Warn("transcribe: Whisper busy until the deadline, requeueing", "video_id", videoID)
+			if _, dbErr := execStatus(
+				`UPDATE videos SET transcript_status = 'pending', transcript_generation = transcript_generation + 1, transcript_started_at = NULL, updated_at = now() WHERE id = $1 AND media_version = $2 AND transcript_generation = $3 AND transcript_status = 'processing' AND status != 'deleted'`,
+				videoID, version, generation,
+			); dbErr != nil {
+				slog.Error("transcribe: failed to requeue", "video_id", videoID, "error", dbErr)
+			}
+			return
+		}
 		slog.Error("transcribe: provider failed", "video_id", videoID, "provider", transcriber.Name(), "error", err)
 		setFailed()
 		return
