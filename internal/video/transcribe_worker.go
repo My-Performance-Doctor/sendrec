@@ -302,6 +302,11 @@ func StartTranscriptionWorker(ctx context.Context, db database.DBTX, storage Obj
 				return
 			case <-ticker.C:
 			case <-transcriptionWake:
+				if ctx.Err() != nil {
+					// A stopped worker passes the signal on to any other.
+					wakeTranscriptionWorker()
+					return
+				}
 			}
 			claimTranscriptions(ctx, db, storage, transcriber, aiEnabled, slots)
 		}

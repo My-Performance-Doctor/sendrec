@@ -3,6 +3,7 @@ package video
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,6 +25,10 @@ var (
 // whisperInUse reports whether Whisper is running or has a job waiting.
 func whisperInUse() bool { return whisperUsers.Load() > 0 }
 
+// errWhisperBusy is a job whose deadline passed while it waited for another
+// Whisper run. The job never ran, so the worker hands it back to the queue.
+var errWhisperBusy = errors.New("whisper was busy until the job's deadline")
+
 func newLocalWhisper() *localWhisper { return &localWhisper{} }
 
 func (l *localWhisper) Name() string { return "local-whisper" }
@@ -44,6 +49,9 @@ func (l *localWhisper) Transcribe(ctx context.Context, audioPath, language strin
 	select {
 	case whisperRun <- struct{}{}:
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%w: %w", errWhisperBusy, ctx.Err())
+		}
 		return nil, ctx.Err()
 	}
 	defer func() { <-whisperRun }()

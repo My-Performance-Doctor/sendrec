@@ -27,11 +27,15 @@ A transcription worker SHALL run up to `MAX_CONCURRENT_TRANSCRIPTIONS` jobs at o
 - **THEN** all three jobs are pending again at once
 
 ### Requirement: Local fallback runs one job at a time
-When remote jobs fall back to local Whisper, Whisper SHALL transcribe one job at a time in the process. While Whisper is running or has a job waiting, the worker SHALL claim no job beyond those it is running.
+When remote jobs fall back to local Whisper, Whisper SHALL transcribe one job at a time in the process. While Whisper is running or has a job waiting, the worker SHALL claim no job beyond those it is running. A job whose deadline passes while it waits for Whisper SHALL return to the queue.
 
 #### Scenario: Remote provider outage
 - **WHEN** a running job falls back to local Whisper
 - **THEN** further pending jobs stay in the queue until Whisper is free
+
+#### Scenario: Deadline passes while waiting for Whisper
+- **WHEN** a job's deadline passes while it waits for another job's Whisper run
+- **THEN** the job is pending again, not failed, and starts with a new deadline once Whisper is free
 
 ### Requirement: A remote job is checked often at first
 The Amazon Transcribe provider SHALL check a running job every second for its first 30 seconds and every 3 seconds after that.

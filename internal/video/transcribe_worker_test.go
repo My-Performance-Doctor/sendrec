@@ -3,6 +3,7 @@ package video
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -542,10 +543,35 @@ func TestLocalWhisperWaitsForTheRunningOne(t *testing.T) {
 	defer cancel()
 
 	_, err := newLocalWhisper().Transcribe(ctx, "audio.wav", "auto")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("err = %v, want the job's deadline", err)
+	if !errors.Is(err, errWhisperBusy) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want Whisper busy until the job's deadline", err)
 	}
 	if whisperInUse() {
 		t.Error("a Whisper run that gave up still counts as in use")
+	}
+}
+
+// A job whose deadline passes while it waits for Whisper never ran, so it goes
+// back to the queue instead of failing.
+func TestProcessTranscriptionRequeuesAJobWhisperNeverStarted(t *testing.T) {
+	t.Setenv("TRANSCRIPTION_ENABLED", "true")
+	orig := extractAudioAt
+	extractAudioAt = func(context.Context, string, string) error { return nil }
+	t.Cleanup(func() { extractAudioAt = orig })
+	mock, err := pgxmock.NewPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mock.Close()
+	mock.ExpectExec(`UPDATE videos SET transcript_status = 'pending', transcript_generation = transcript_generation \+ 1`).
+		WithArgs("video-1", 1, 2).
+		WillReturnResult(pgxmock.NewResult("UPDATE", 1))
+	busy := fmt.Errorf("aws-transcribe: throttled; local-whisper: %w: %w", errWhisperBusy, context.DeadlineExceeded)
+
+	processTranscription(context.Background(), mock, newMemStorage(map[string]string{"recordings/u/v.webm": "video"}),
+		stubTranscriber{available: true, err: busy}, "video-1", "recordings/u/v.webm", 1, 60, "user-1", "share", "auto", false, 2)
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("job not requeued: %v", err)
 	}
 }
