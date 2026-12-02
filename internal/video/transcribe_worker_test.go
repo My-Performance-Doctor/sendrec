@@ -575,3 +575,17 @@ func TestProcessTranscriptionRequeuesAJobWhisperNeverStarted(t *testing.T) {
 		t.Errorf("job not requeued: %v", err)
 	}
 }
+
+// A slot that frees as the deadline passes still leaves Whisper unrun.
+func TestLocalWhisperWithAnExpiredDeadlineDoesNotRun(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	_, err := newLocalWhisper().Transcribe(ctx, "audio.wav", "auto")
+	if !errors.Is(err, errWhisperBusy) {
+		t.Errorf("err = %v, want Whisper busy until the job's deadline", err)
+	}
+	if whisperInUse() {
+		t.Error("a Whisper run that never started still counts as in use")
+	}
+}

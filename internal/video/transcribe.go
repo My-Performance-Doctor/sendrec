@@ -236,7 +236,7 @@ func processTranscription(ctx context.Context, db database.DBTX, storage ObjectS
 			// Whisper is free, with a deadline of its own.
 			slog.Warn("transcribe: Whisper busy until the deadline, requeueing", "video_id", videoID)
 			if _, dbErr := execStatus(
-				`UPDATE videos SET transcript_status = 'pending', transcript_generation = transcript_generation + 1, transcript_started_at = NULL, updated_at = now() WHERE id = $1 AND media_version = $2 AND ($3=0 OR transcript_generation=$3) AND transcript_status = 'processing' AND status != 'deleted'`,
+				`UPDATE videos SET transcript_status = 'pending', transcript_generation = transcript_generation + 1, transcript_started_at = NULL, updated_at = now() WHERE id = $1 AND media_version = $2 AND transcript_generation = $3 AND transcript_status = 'processing' AND status != 'deleted'`,
 				videoID, version, generation,
 			); dbErr != nil {
 				slog.Error("transcribe: failed to requeue", "video_id", videoID, "error", dbErr)

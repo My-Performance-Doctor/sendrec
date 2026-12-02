@@ -55,6 +55,11 @@ func (l *localWhisper) Transcribe(ctx context.Context, audioPath, language strin
 		return nil, ctx.Err()
 	}
 	defer func() { <-whisperRun }()
+	// The slot can free as the deadline passes. Whisper has not run, so the
+	// job still goes back to the queue.
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("%w: %w", errWhisperBusy, ctx.Err())
+	}
 
 	tmpOutput, err := os.CreateTemp("", "sendrec-whisper-out-*")
 	if err != nil {
