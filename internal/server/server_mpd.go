@@ -27,6 +27,7 @@ func (s *Server) registerMPDMediaRoutes(cfg Config) {
 		r.Put("/publication", adapter.Publication)
 		r.Put("/patient-summary", adapter.PatientSummary)
 		r.Post("/retry", adapter.Retry)
+		r.Post("/playback", adapter.PlaybackMedia)
 	})
 	// SNDR-1's operator import, off unless its own tokens and owner are configured.
 	if cfg.MPDImport.Enabled() {

@@ -306,6 +306,96 @@
       ],
       "title": "Transcript",
       "type": "object"
+    },
+    "PlaybackRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "mediaVersion": {
+          "minimum": 1,
+          "title": "Mediaversion",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mediaVersion"
+      ],
+      "title": "PlaybackRequest",
+      "type": "object"
+    },
+    "Playback": {
+      "additionalProperties": false,
+      "properties": {
+        "videoId": {
+          "format": "uuid",
+          "title": "Videoid",
+          "type": "string"
+        },
+        "mediaVersion": {
+          "minimum": 1,
+          "title": "Mediaversion",
+          "type": "integer"
+        },
+        "contentType": {
+          "const": "video/mp4",
+          "title": "Contenttype",
+          "type": "string"
+        },
+        "videoUrl": {
+          "title": "Videourl",
+          "type": "string"
+        },
+        "expiresAt": {
+          "format": "date-time",
+          "title": "Expiresat",
+          "type": "string"
+        },
+        "durationSeconds": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Durationseconds"
+        },
+        "posterUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Posterurl"
+        },
+        "transcriptUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Transcripturl"
+        }
+      },
+      "required": [
+        "videoId",
+        "mediaVersion",
+        "contentType",
+        "videoUrl",
+        "expiresAt",
+        "durationSeconds",
+        "posterUrl",
+        "transcriptUrl"
+      ],
+      "title": "Playback",
+      "type": "object"
     }
   },
   "examples": {
@@ -354,6 +444,19 @@
       "mediaVersion": 1,
       "transcriptVersion": 1,
       "vtt": "WEBVTT\n\n00:00.000 --> 00:01.000\nSynthetic captions.\n"
+    },
+    "playbackRequest": {
+      "mediaVersion": 1
+    },
+    "playback": {
+      "videoId": "11111111-1111-4111-8111-111111111111",
+      "mediaVersion": 1,
+      "contentType": "video/mp4",
+      "videoUrl": "https://storage.example.test/recordings/synthetic.mp4?X-Amz-Expires=300",
+      "expiresAt": "2030-01-01T00:05:00Z",
+      "durationSeconds": 42,
+      "posterUrl": "https://storage.example.test/recordings/synthetic.jpg?X-Amz-Expires=300",
+      "transcriptUrl": null
     },
     "passwordRequest": {
       "mediaVersion": 1,
