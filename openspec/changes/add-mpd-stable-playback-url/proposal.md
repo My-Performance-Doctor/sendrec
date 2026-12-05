@@ -30,7 +30,7 @@ The app team ran this on 5 December on the iPhone simulator, with the app's unch
 - **A new token on every call.** Each playback call mints a new token. Older tokens for the same recording stay valid until they expire; minting does not revoke them.
 - **The token's life** is `clamp(2 × durationSeconds + 300 s, 900 s, 3600 s)`, or 900 s when the length is unknown (`videos.duration` is 0). It is longer than the video because viewers pause. The cap can be an hour because the token is checked again on every request.
 - **The response changes in place.** In the playback route's 200, `videoUrl` becomes the stable URL and `expiresAt` the token's expiry. `posterUrl` and `transcriptUrl` stay five-minute object links: a player fetches each once, at the start.
-- **The token stays out of logs.** `loggedPath` redacts the token segment, as it does for the share token on `/api/watch/…` paths. The handler logs the video ID from the token row (or a fixed placeholder when there is no row), the outcome and the status.
+- **The token stays out of the application's logs.** `loggedPath` redacts the token segment, as it does for the share token on `/api/watch/…` paths. The handler logs the video ID from the token row (or a fixed placeholder when there is no row), the outcome and the status. Logs kept in front of the application are a separate matter: see "Logs in front of the application".
 - **Rate limits.** The route sees every range request a player makes: about a dozen in two minutes for one throttled viewer in the test, and more on seeks. Two new instances of the existing limiter type: one keyed on the token's digest, 5 a second with bursts of 40, so one viewer scrubbing cannot starve others; and one keyed on client address for unknown or malformed tokens, 10 a second with bursts of 40, so guessing is bounded. A `429` carries `Retry-After`, `no-store` and the standard body.
 - **No session, no view.** The route opens no playback session and records no view, as #53.
 - **Four notes from #53's final review**, folded in as tasks: the README's 404 wording, the limiter test's 429 assertions, the scope of the "path value that is not a UUID" logging rule, and the limiter test's video bucket refill.
@@ -77,9 +77,29 @@ There is one row per playback call. The playback route's own limiter bounds how 
 
 A cap per recording is not worth adding. It would need a count or a delete on every call, and it would not lower the bound the limiter and the expiry already set. The simplest position is to rely on the limiter, the expiry and the sweep.
 
+## Logs in front of the application
+
+The token is in the URL path. Anything in front of the application that keeps access logs records request paths, and so would record the token. It records the share token in watch-page paths today in exactly the same way. A token in such a log is usable until it expires, at most an hour, while the recording stays playable.
+
+This repository's CDK stack, `infrastructure/src/main/java/com/mpd/sendrec/infrastructure/SendRecStack.java`, turns on none of these:
+
+- **CloudFront standard logs:** not enabled. The distribution (lines 174–188) sets no `enableLogging`, `logBucket` or `logFilePrefix`, and the CDK default is off.
+- **CloudFront real-time logs:** not enabled. No real-time log configuration is attached to the behaviour (lines 175–186).
+- **WAF:** none. The distribution sets no `webAclId`, and the stack has no web ACL or WAF logging configuration.
+- **ALB access logs:** not enabled. The load balancer (lines 153–160) does not call `logAccessLogs`. Its only attribute set is the forwarded-for mode (line 163).
+- **VPC flow logs:** the stack creates none. The VPC is an existing one it looks up (lines 116 and 533–537). Flow logs carry addresses and ports, never paths, so they could not hold the token.
+- **S3 server access logs** on the recordings bucket: not enabled (lines 120–129). They would record object requests, not the stable route's path.
+- **The application's own log group** (lines 320–322, one month's retention) receives only what the application writes, which `loggedPath` and the handler keep free of the token.
+
+The application cannot redact a log kept in front of it. This proposal therefore adds no requirement for it. It accepts this exposure as the share token's exposure is accepted today, rather than shortening the token life or treating this path differently. If the owner finds such a log, the honest position is the same: whoever can read it can play that recording until the token expires. Open question 7 asks.
+
 ## What a leaked token gives
 
 The video of one recording, at one media version, for the token's remaining life, and only while the recording stays playable. It does not reach the poster, the captions, other recordings or any other route. Like the service route that mints it, it bypasses the recording's passcode by design: the caller authenticates its own viewer. Anyone holding a redirect target can download that one object until the link expires, as with #53. This is not copy protection.
+
+The stable URL appears in the playback route's response body to the caller. The caller must treat it as a secret for its life and keep it out of its own logs, as it must for today's signed links.
+
+A token can also leak through a log kept in front of SendRec that records request paths, as described under "Logs in front of the application".
 
 ## What the design depends on
 
@@ -124,6 +144,7 @@ The video of one recording, at one media version, for the token's remaining life
 4. **Anything in front of storage.** The CDK stack has nothing in front of the recordings bucket. Please confirm that no deployment adds a CDN, proxy or other layer there.
 5. **HEAD.** Is `HEAD` wanted? It is proposed because a player may probe the source first. It runs the same checks and answers the same redirect.
 6. **OPTIONS and CORS.** The stable route answers neither. They would be needed only if a browser player were ever to use the stable URL. The native player does not need them, and this change does not add them.
+7. **Access logs in front of the application.** Does any access logging in front of the application, inside or outside this stack, record request paths? Examples are CloudFront standard or real-time logs, ALB access logs, a WAF or a proxy. If so, who can read it? This stack enables none, but a deployment can add them outside it.
 
 ## Approval and delivery
 

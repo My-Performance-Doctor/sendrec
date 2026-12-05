@@ -83,8 +83,8 @@ SendRec SHALL answer every refusal of a stable URL request, whether a gate faile
 - **WHEN** the lookup fails for a reason other than finding no row
 - **THEN** SendRec answers 503 with no `Location`
 
-### Requirement: Playback tokens stay out of the logs
-SendRec SHALL NOT write a playback token to any log. The access log SHALL record the stable route's path as `/api/mpd/playback/{redacted}`. The handler SHALL log the video ID from the token row, or a fixed placeholder when there is no row, with the outcome and the status, and SHALL NOT log the redirect target.
+### Requirement: Playback tokens stay out of the application's logs
+SendRec SHALL NOT write a playback token to any log it writes itself. The access log SHALL record the stable route's path as `/api/mpd/playback/{redacted}`. The handler SHALL log the video ID from the token row, or a fixed placeholder when there is no row, with the outcome and the status, and SHALL NOT log the redirect target.
 
 #### Scenario: A redirected request
 - **WHEN** a stable URL request is redirected
