@@ -16,8 +16,9 @@ var mpdPlaybackRate, mpdPlaybackBurst = 10.0, 40
 // The stable playback URL's limits. It sees every range request a player makes.
 // The bucket per token keeps one viewer scrubbing from starving the others; its
 // size is provisional until the app team has measured an aggressive scrub. The
-// bucket per client address counts only malformed and unknown tokens, to bound
-// guessing. Each refill is a variable so tests can make it negligible.
+// bucket per client address counts misses: malformed, unknown or expired
+// tokens, gate refusals and failed lookups, to bound guessing and a flood during
+// a database fault. Each refill is a variable so tests can make it negligible.
 var (
 	mpdStableTokenRate, mpdStableTokenBurst = 5.0, 40
 	mpdStableMissRate, mpdStableMissBurst   = 10.0, 40

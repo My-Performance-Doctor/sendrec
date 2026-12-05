@@ -85,7 +85,7 @@ SendRec SHALL answer every refusal of a `GET` or `HEAD` on `/api/mpd/playback/{p
 
 #### Scenario: Other shapes are the router's
 - **WHEN** a request has an empty token or a further path segment, or uses a method other than `GET` or `HEAD`
-- **THEN** it does not reach the route: the router answers with its own 404 or a 405, with no lookup, and the access log redacts the path, so these answers are not the route's uniform 404
+- **THEN** it does not reach the route and gets the router's own answer, with no lookup and no token in the log, not the route's uniform 404: without web files a 404, or a 405 for another method, with the path redacted in the access log; with web files, a GET or HEAD gets 200 with the web app's shell and no `no-store`, and the access log records `path=/`
 
 #### Scenario: The database cannot be read
 - **WHEN** the lookup fails for a reason other than finding no row
@@ -130,7 +130,11 @@ SendRec SHALL check, in order: the service switch; the address's miss bucket; th
 
 #### Scenario: A token that has spent its bucket
 - **WHEN** a live token's bucket is empty
-- **THEN** SendRec answers 429 without a lookup
+- **THEN** SendRec answers 429 without a lookup, though requests for that token in flight together can all reach the lookup, since the bucket is read before it and spent after; signing never exceeds the bucket
+
+#### Scenario: A failed lookup
+- **WHEN** a lookup fails, including a request the client abandoned or that timed out mid-lookup
+- **THEN** it spends the address's bucket, and once that is empty live tokens from that address are refused too, more often when the database is slow
 
 ### Requirement: Expired playback tokens are removed
 SendRec SHALL delete expired playback token rows in the existing expiry sweep, in bounded batches, as it deletes expired preview sessions.

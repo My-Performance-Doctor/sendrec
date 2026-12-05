@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -27,13 +28,19 @@ const (
 // add a token during a test.
 func stableServer(t *testing.T) (*server.Server, pgxmock.PgxPoolIface) {
 	t.Helper()
+	return stableServerWith(t, nil)
+}
+
+// stableServerWith also serves web files, as the deployed binary does.
+func stableServerWith(t *testing.T, web fs.FS) (*server.Server, pgxmock.PgxPoolIface) {
+	t.Helper()
 	t.Cleanup(server.SetMPDStableRefill(1e-9))
 	db, err := pgxmock.NewPool()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	return server.New(server.Config{DB: db, Storage: &mockStorage{}, JWTSecret: "synthetic", BaseURL: "https://sendrec.example.test",
+	return server.New(server.Config{DB: db, Storage: &mockStorage{}, JWTSecret: "synthetic", BaseURL: "https://sendrec.example.test", WebFS: web,
 		MPDService: video.MPDServiceConfig{Enabled: true, TenantID: stableTenant, WorkspaceID: stableWorkspace, TokenHashes: []string{strings.Repeat("0", 64)}}}), db
 }
 
@@ -215,7 +222,7 @@ func TestMPDServiceRouteLogsNoInvalidID(t *testing.T) {
 
 // Shapes outside the route are the router's to answer: they make no lookup,
 // get the router's 404 or 405 rather than the route's own 404, and are logged
-// redacted.
+// redacted. With web files, as deployed, see the case below.
 func TestMPDStableRouteLeavesOtherShapesToTheRouter(t *testing.T) {
 	srv, db := stableServer(t)
 	var logs bytes.Buffer
@@ -241,6 +248,36 @@ func TestMPDStableRouteLeavesOtherShapesToTheRouter(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), token) || strings.Contains(logs.String(), "mpd stable playback") {
 		t.Fatalf("log: %s", logs.String())
+	}
+	if err := db.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// With web files configured, as in the deployed binary, GET and HEAD on those
+// shapes get the web app's shell from the router's fallback. Still no lookup, no
+// handler line and no token in the log; the access line records the path the
+// fallback served.
+func TestMPDStableRouteLeavesOtherShapesToTheWebApp(t *testing.T) {
+	srv, db := stableServerWith(t, testWebFS())
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	token := stableToken("web-shape")
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for _, rest := range []string{"", token + "/", token + "/x"} {
+			logs.Reset()
+			w := stableSend(srv, method, "198.51.100.34:1234", rest)
+			if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || w.Header().Get("Location") != "" ||
+				method == http.MethodGet && !strings.Contains(w.Body.String(), "<html>app</html>") {
+				t.Errorf("%s %q: %d %q %v", method, rest, w.Code, w.Body.String(), w.Header())
+			}
+			if strings.Contains(logs.String(), token) || strings.Contains(logs.String(), "mpd stable playback") ||
+				!strings.Contains(logs.String(), "path=/ ") {
+				t.Errorf("%s %q log: %s", method, rest, logs.String())
+			}
+		}
 	}
 	if err := db.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
