@@ -101,9 +101,10 @@ func TestMPDStableRouteAnswers(t *testing.T) {
 			t.Fatalf("%s failing: %d %v", method, w.Code, w.Header())
 		}
 	}
-	// Malformed tokens spend the rest of the address's miss bucket of 40, then
-	// the address is refused before any lookup.
-	for i := 0; i < 38; i++ {
+	// The unknown and failing tokens spent four from the address's miss bucket of
+	// 40; malformed tokens spend the rest, then the address is refused before
+	// any lookup.
+	for i := 0; i < 36; i++ {
 		if w := stableSend(srv, http.MethodGet, address, "malformed"); w.Code != 404 {
 			t.Fatalf("malformed %d: %d", i, w.Code)
 		}
@@ -120,8 +121,8 @@ func TestMPDStableRouteAnswers(t *testing.T) {
 	}
 }
 
-// One token's spent bucket refuses that token, while another token from the
-// same address is still redirected.
+// One token's spent bucket refuses that token before any lookup, while another
+// token from the same address is still redirected.
 func TestMPDStableRouteLimitsEachToken(t *testing.T) {
 	srv, db := stableServer(t)
 	const address = "198.51.100.31:1234"
@@ -132,7 +133,7 @@ func TestMPDStableRouteLimitsEachToken(t *testing.T) {
 			t.Fatalf("request %d: %d", i+1, w.Code)
 		}
 	}
-	expectStableLookup(db, scrubbed, nil)
+	// The spent token is refused before its lookup.
 	w := stableSend(srv, http.MethodGet, address, scrubbed)
 	assertNoStoreNoReferrer(t, w)
 	if w.Code != 429 || w.Header().Get("Retry-After") != "1" || w.Body.String() != `{"error":"too many requests"}` || w.Header().Get("Location") != "" {
@@ -205,6 +206,40 @@ func TestMPDServiceRouteLogsNoInvalidID(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	if strings.Contains(logs.String(), share) || !strings.Contains(logs.String(), "path=/api/integrations/mpd/videos/{invalid}/playback") {
+		t.Fatalf("log: %s", logs.String())
+	}
+	if err := db.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Shapes outside the route are the router's to answer: they make no lookup,
+// get the router's 404 or 405 rather than the route's own 404, and are logged
+// redacted.
+func TestMPDStableRouteLeavesOtherShapesToTheRouter(t *testing.T) {
+	srv, db := stableServer(t)
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	token := stableToken("shape")
+	for _, c := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodGet, "/api/mpd/playback/", 404},
+		{http.MethodGet, "/api/mpd/playback/" + token + "/", 404},
+		{http.MethodGet, "/api/mpd/playback/" + token + "/x", 404},
+		{http.MethodPost, "/api/mpd/playback/" + token, 405},
+		{http.MethodPut, "/api/mpd/playback/" + token, 405},
+		{http.MethodDelete, "/api/mpd/playback/" + token, 405},
+	} {
+		w := stableSend(srv, c.method, "198.51.100.33:1234", strings.TrimPrefix(c.path, "/api/mpd/playback/"))
+		if w.Code != c.status || w.Body.String() == `{"error":"not found"}` || w.Header().Get("Location") != "" {
+			t.Errorf("%s %s: %d %q", c.method, c.path, w.Code, w.Body.String())
+		}
+	}
+	if strings.Contains(logs.String(), token) || strings.Contains(logs.String(), "mpd stable playback") {
 		t.Fatalf("log: %s", logs.String())
 	}
 	if err := db.ExpectationsWereMet(); err != nil {

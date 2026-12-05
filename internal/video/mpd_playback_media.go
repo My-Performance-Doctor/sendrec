@@ -190,7 +190,9 @@ func (a *MPDAdapter) PlaybackMedia(w http.ResponseWriter, r *http.Request) {
 		respond(503, "token not stored", "media unavailable")
 		return
 	}
-	body.VideoURL = a.h.baseURL + mpdStablePlaybackPath + token
+	// A BASE_URL with a trailing slash would give a doubled slash, which neither
+	// plays nor matches the access log's redaction.
+	body.VideoURL = strings.TrimRight(a.h.baseURL, "/") + mpdStablePlaybackPath + token
 	// Rounded down, so the caller never holds the token past the row's expiry.
 	body.ExpiresAt = expires.UTC().Truncate(time.Second)
 	outcome(200, "signed")

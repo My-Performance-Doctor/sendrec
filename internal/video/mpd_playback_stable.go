@@ -98,12 +98,16 @@ func (a *MPDAdapter) stablePlayback(w http.ResponseWriter, r *http.Request, toke
 	}
 	spend := func(l MPDKeyLimiter, key string) bool { return !ratelimit.Enabled || l.Allow(key) }
 
+	// The order: service switch; address limit; token form; token limit; lookup;
+	// a miss, a failed lookup or a refused gate spends the address's bucket;
+	// only then does a live, playable token spend its own; sign. A token's
+	// bucket is read before the lookup but created only once the token has been
+	// found live and playable, so guesses allocate nothing, and a gate refusal
+	// looks like an unknown token to the limits as well as in the answer.
 	if !a.cfg.Enabled {
 		respond(http.StatusNotFound, "service off")
 		return
 	}
-	// Guessing is bounded before any lookup. Only the address's bucket is read
-	// here, and a guess never creates a bucket of its own.
 	address := httputil.ClientIP(r)
 	if ratelimit.Enabled && misses.Exhausted(address) {
 		respond(http.StatusTooManyRequests, "address limited")
@@ -116,6 +120,10 @@ func (a *MPDAdapter) stablePlayback(w http.ResponseWriter, r *http.Request, toke
 		return
 	}
 	digest := tokenDigest(token)
+	if ratelimit.Enabled && tokens.Exhausted(digest) {
+		respond(http.StatusTooManyRequests, "token limited")
+		return
+	}
 	var p mpdPlayable
 	var tokenVideo string
 	var tokenVersion int
@@ -130,17 +138,20 @@ func (a *MPDAdapter) stablePlayback(w http.ResponseWriter, r *http.Request, toke
 		respond(http.StatusNotFound, "no live token")
 		return
 	case err != nil:
+		// Spent too, so a flood during a database fault stays bounded.
+		spend(misses, address)
 		respond(http.StatusServiceUnavailable, "lookup failed")
 		return
 	}
 	video = tokenVideo
-	// Only a live token gets a bucket, so one viewer scrubbing cannot starve others.
-	if !spend(tokens, digest) {
-		respond(http.StatusTooManyRequests, "token limited")
+	if status, reason := p.refusal(tokenVersion, time.Now()); status != 0 {
+		spend(misses, address)
+		respond(http.StatusNotFound, reason)
 		return
 	}
-	if status, reason := p.refusal(tokenVersion, time.Now()); status != 0 {
-		respond(http.StatusNotFound, reason)
+	// One viewer scrubbing cannot starve the others.
+	if !spend(tokens, digest) {
+		respond(http.StatusTooManyRequests, "token limited")
 		return
 	}
 	link, err := a.h.storage.GenerateDownloadURL(r.Context(), p.file, mpdPlaybackExpiry)

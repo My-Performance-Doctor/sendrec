@@ -262,9 +262,20 @@ func TestMPDStablePlaybackGates(t *testing.T) {
 			}
 			signed := len(playbackSigner(a).durations)
 			adapter := c.setup(a, exec)
-			assertUniformRefusal(t, stableGet(adapter, token))
+			// A refused gate counts as a miss: it spends the address's bucket and
+			// leaves the token without one, as an unknown token would.
+			tokens, misses := newCountingLimiter(40), newCountingLimiter(40)
+			assertUniformRefusal(t, stableRequest(adapter, http.MethodGet, token, tokens, misses))
 			if n := len(playbackSigner(a).durations) - signed; n != 0 {
 				t.Fatalf("signed %d links before refusing", n)
+			}
+			// The switched-off service refuses before it reads any limit.
+			wantMisses := 1
+			if !adapter.cfg.Enabled {
+				wantMisses = 0
+			}
+			if len(tokens.buckets) != 0 || len(misses.buckets) != wantMisses {
+				t.Fatalf("token buckets %d, address buckets %d", len(tokens.buckets), len(misses.buckets))
 			}
 		})
 	}
@@ -319,6 +330,13 @@ func TestMPDStablePlaybackRefusalsAreIdentical(t *testing.T) {
 	a, id, exec, db := seedPlayable(t)
 	expired, gated := mintToken(t, a, id), mintToken(t, a, id)
 	mustExec(t, db, `UPDATE mpd_playback_tokens SET issued_at=now()-interval '2 hours',expires_at=now()-interval '1 second' WHERE token_hash=$1`, tokenDigest(expired))
+	// The expired token is refused by its own expiry while the recording still
+	// plays: another token for it is still redirected.
+	signed := len(playbackSigner(a).durations)
+	assertUniformRefusal(t, stableGet(a, expired))
+	if len(playbackSigner(a).durations) != signed {
+		t.Fatal("signed a link for an expired token")
+	}
 	if w := stableGet(a, gated); w.Code != 302 {
 		t.Fatalf("live: %d", w.Code)
 	}
@@ -348,6 +366,65 @@ func TestMPDStablePlaybackSigningFailure(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), `outcome="signing failed"`) || strings.Contains(logs.String(), token) {
 		t.Fatalf("log: %s", logs.String())
+	}
+}
+
+// A token row whose own tenant or workspace is not the configured one is
+// refused by those predicates alone, though its recording is in scope.
+func TestMPDStablePlaybackRefusesAForgedRowFromAnotherScope(t *testing.T) {
+	for _, c := range []struct{ tenant, workspace string }{
+		{"44444444-4444-4444-8444-444444444444", ""},
+		{"", "55555555-5555-4555-8555-555555555555"},
+	} {
+		a, id, _, db := seedPlayable(t)
+		tenant, workspace := a.cfg.TenantID, a.cfg.WorkspaceID
+		if c.tenant != "" {
+			tenant = c.tenant
+		}
+		if c.workspace != "" {
+			workspace = c.workspace
+		}
+		token := randomProof()
+		mustExec(t, db, `INSERT INTO mpd_playback_tokens(token_hash,video_id,media_version,tenant_id,workspace_id,expires_at)
+			VALUES($1,$2,1,$3,$4,now()+interval '15 minutes')`, tokenDigest(token), id, tenant, workspace)
+		assertUniformRefusal(t, stableGet(a, token))
+		if n := len(playbackSigner(a).durations); n != 0 {
+			t.Fatalf("signed %d links for a forged row", n)
+		}
+		if w := stableGet(a, mintToken(t, a, id)); w.Code != 302 {
+			t.Fatalf("the recording itself is in scope: %d", w.Code)
+		}
+	}
+}
+
+// A token that cannot be stored is a 503 with no link and no stable URL.
+func TestMPDPlaybackMediaTokenInsertFailure(t *testing.T) {
+	a, id, _, db := seedPlayable(t)
+	mustExec(t, db, `ALTER TABLE mpd_playback_tokens ADD CONSTRAINT synthetic_refusal CHECK (false) NOT VALID`)
+	logs := captureLogs(t)
+	w := playbackRequest(a, id, `{"mediaVersion":1}`)
+	if w.Code != 503 || strings.TrimSpace(w.Body.String()) != `{"error":"media unavailable"}` {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(logs.String(), `outcome="token not stored"`) {
+		t.Fatalf("log: %s", logs.String())
+	}
+}
+
+// A BASE_URL with a trailing slash still gives one slash before the path.
+func TestMPDPlaybackMediaTrimsTheBaseURL(t *testing.T) {
+	a, id, _ := seedPlayableRecording(t)
+	a.h.baseURL = "https://sendrec.example.test/"
+	w := playbackRequest(a, id, `{"mediaVersion":1}`)
+	var got struct {
+		VideoURL string `json:"videoUrl"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	token, ok := strings.CutPrefix(got.VideoURL, "https://sendrec.example.test/api/mpd/playback/")
+	if !ok || !validPlaybackToken(token) {
+		t.Fatalf("videoUrl %q", got.VideoURL)
 	}
 }
 
@@ -445,8 +522,9 @@ func TestMPDStablePlaybackLimitsGuessingByAddress(t *testing.T) {
 	}
 }
 
-// A failed lookup is a 503 the player may retry, logged apart from a miss, and
-// spends no bucket.
+// A failed lookup is a 503 the player may retry, logged apart from a miss. It
+// spends the address's bucket, so a flood during a database fault stays bounded,
+// and creates no bucket for the token.
 func TestMPDStablePlaybackTellsAFailedLookupFromAMiss(t *testing.T) {
 	a := fakeStableAdapter(failingDB{}, true)
 	tokens, misses := newCountingLimiter(40), newCountingLimiter(40)
@@ -458,7 +536,7 @@ func TestMPDStablePlaybackTellsAFailedLookupFromAMiss(t *testing.T) {
 		t.Fatalf("%d %q %v", w.Code, w.Body.String(), w.Header())
 	}
 	if !strings.Contains(logs.String(), `outcome="lookup failed"`) || strings.Contains(logs.String(), token) ||
-		strings.Contains(logs.String(), "synthetic connection failure") || len(tokens.buckets)+len(misses.buckets) != 0 {
+		strings.Contains(logs.String(), "synthetic connection failure") || len(tokens.buckets) != 0 || len(misses.buckets) != 1 {
 		t.Fatalf("log: %s", logs.String())
 	}
 }
