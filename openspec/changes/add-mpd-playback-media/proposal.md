@@ -4,9 +4,10 @@ MPD wants to play a Doctor's result video inside its own signed-in patient app i
 
 ## What Changes
 
-- `POST /api/integrations/mpd/videos/{videoId}/playback`, for the service credential only, takes `{"mediaVersion": n}` and answers with signed links to the recording's video, poster and captions, each valid for five minutes, the existing cap on every managed object link.
-- It signs only what the patient link would play: the configured workspace's recording, not deleted, ready, at the media version the caller holds, a normalized MP4, published, not expired and with its link open. Anything else is refused with no link.
-- It opens no playback session and records no view. It logs the video ID, media version and outcome, never a signed link.
+- `POST /api/integrations/mpd/videos/{videoId}/playback`, for the service credential only, takes `{"mediaVersion": n}` (unknown fields refused; the name matched case-insensitively and a repeated key taking its last value, as Go's JSON decoder does) and answers with signed links to the recording's video, poster and captions, each valid for five minutes, the existing cap on every managed object link.
+- It signs only what the patient link would play: the configured workspace's recording, not deleted, ready, at the media version the caller holds, a normalized MP4, published, not expired, with its link open and without the email gate, which the watch page would ask the viewer to pass first. Anything else is refused with no link. A recording that cannot be read gets a 503 the caller may retry, not the 404 for a missing one.
+- The credential is checked before the body. The route shares the existing `/api/videos` rate limit.
+- It opens no playback session and records no view. It logs the validated video ID (a placeholder when the path is not a UUID), media version and outcome, never a signed link or the request body.
 
 This widens what the service credential can reach: from metadata to the media itself, under the checks above. It is not copy protection. Whoever holds an issued link can download that one object until it expires. Unpublishing, deleting or expiry stops new links at once, but a link already issued lives out its five minutes, as the watch page's links do today.
 
