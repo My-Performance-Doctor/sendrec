@@ -73,7 +73,7 @@ SendRec SHALL check each stable URL request, in one scoped query joined to the t
 - **THEN** every stable URL is refused
 
 ### Requirement: Stable URL refusals reveal nothing
-SendRec SHALL answer every refusal of a stable URL request, whether a gate failed or the token is unknown, malformed or expired, with `404`, the same fixed body, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. It SHALL refuse a token that is not 64 lowercase hex characters by its form, before any lookup. It SHALL answer `503` with a generic body and `no-store` when the lookup or the signing fails.
+SendRec SHALL answer every refusal of a `GET` or `HEAD` on `/api/mpd/playback/{playbackToken}`, whether a gate failed or the token is unknown, malformed or expired, with `404`, the same fixed body, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. It SHALL refuse a token that is not 64 lowercase hex characters by its form, before any lookup. It SHALL answer `503` with a generic body and `no-store` when the lookup or the signing fails.
 
 #### Scenario: Refusals are identical
 - **WHEN** one request has an unknown token, another a malformed one, another an expired one and another a token for an unpublished recording
@@ -82,6 +82,10 @@ SendRec SHALL answer every refusal of a stable URL request, whether a gate faile
 #### Scenario: A malformed token
 - **WHEN** the path token is not 64 lowercase hex characters
 - **THEN** SendRec answers the uniform 404 without querying the database
+
+#### Scenario: Other shapes are the router's
+- **WHEN** a request has an empty token or a further path segment, or uses a method other than `GET` or `HEAD`
+- **THEN** it does not reach the route: the router answers with its own 404 or a 405, with no lookup, and the access log redacts the path, so these answers are not the route's uniform 404
 
 #### Scenario: The database cannot be read
 - **WHEN** the lookup fails for a reason other than finding no row
@@ -99,7 +103,7 @@ SendRec SHALL NOT write a playback token to any log it writes itself. The access
 - **THEN** neither log line contains the token, and the handler's line names the placeholder
 
 ### Requirement: The stable route is rate limited by token and by address
-SendRec SHALL limit stable URL requests per token digest (5 a second with bursts of 40, provisional) and SHALL limit requests with unknown or malformed tokens per client address (10 a second with bursts of 40). A refused request SHALL get `429` with `Retry-After: 1`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and the body `{"error":"too many requests"}`.
+SendRec SHALL limit stable URL requests per token digest (5 a second with bursts of 40, provisional) and SHALL limit misses per client address (10 a second with bursts of 40): malformed, unknown or expired tokens, tokens refused by a gate, and failed lookups. A refused request SHALL get `429` with `Retry-After: 1`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and the body `{"error":"too many requests"}`.
 
 #### Scenario: One viewer scrubbing
 - **WHEN** one token spends its bucket
@@ -113,12 +117,20 @@ SendRec SHALL limit stable URL requests per token digest (5 a second with bursts
 - **WHEN** either limiter refuses a request
 - **THEN** the answer carries `Retry-After: 1`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and the standard body
 
-### Requirement: An unknown token allocates nothing
-SendRec SHALL refuse an address whose miss bucket is empty before any lookup, then refuse a malformed token by its form, then look the token up. On no live row it SHALL spend the address's miss bucket and refuse. Only on a live row SHALL it spend, and so create, the token's bucket, before it applies the gates and signs.
+### Requirement: The stable route takes its steps in order
+SendRec SHALL check, in order: the service switch; the address's miss bucket; the token's form; the token's own bucket, read without creating it; the one scoped lookup. A miss, a failed lookup or a refused gate SHALL spend the address's bucket. Only a live token that passes every gate SHALL spend, and so create, its own bucket, before SendRec signs.
 
 #### Scenario: Unknown tokens allocate nothing
 - **WHEN** one address sends many well-formed tokens that match no live row
 - **THEN** no bucket is created for any of those tokens, and only the address's miss bucket is spent
+
+#### Scenario: A gate refusal looks like an unknown token
+- **WHEN** a live token's recording fails a gate
+- **THEN** the answer is the uniform 404, the address's bucket is spent and the token's is not, as for an unknown token
+
+#### Scenario: A token that has spent its bucket
+- **WHEN** a live token's bucket is empty
+- **THEN** SendRec answers 429 without a lookup
 
 ### Requirement: Expired playback tokens are removed
 SendRec SHALL delete expired playback token rows in the existing expiry sweep, in bounded batches, as it deletes expired preview sessions.
