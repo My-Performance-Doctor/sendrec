@@ -13,6 +13,17 @@ import (
 // a video opens and once more every few minutes for each viewer still playing.
 var mpdPlaybackRate, mpdPlaybackBurst = 10.0, 40
 
+// The stable playback URL's limits. It sees every range request a player makes.
+// The bucket per token keeps one viewer scrubbing from starving the others; its
+// size is provisional until the app team has measured an aggressive scrub. The
+// bucket per client address counts misses: malformed, unknown or expired
+// tokens, gate refusals and failed lookups, to bound guessing and a flood during
+// a database fault. Each refill is a variable so tests can make it negligible.
+var (
+	mpdStableTokenRate, mpdStableTokenBurst = 5.0, 40
+	mpdStableMissRate, mpdStableMissBurst   = 10.0, 40
+)
+
 func (s *Server) registerMPDMediaRoutes(cfg Config) {
 	if cfg.Readiness != nil {
 		s.router.Handle("/api/ready", cfg.Readiness)
@@ -38,6 +49,12 @@ func (s *Server) registerMPDMediaRoutes(cfg Config) {
 		// and after authentication, so other traffic cannot use up its budget.
 		r.With(playbackLimiter.Middleware).Post("/playback", adapter.PlaybackMedia)
 	})
+	// The stable playback URL the playback route hands out. Its token is its only
+	// credential; the handler checks the service switch, its limits and every gate.
+	stable := adapter.StablePlayback(ratelimit.NewLimiter(mpdStableTokenRate, mpdStableTokenBurst),
+		ratelimit.NewLimiter(mpdStableMissRate, mpdStableMissBurst))
+	s.router.Method(http.MethodGet, "/api/mpd/playback/{playbackToken}", stable)
+	s.router.Method(http.MethodHead, "/api/mpd/playback/{playbackToken}", stable)
 	// SNDR-1's operator import, off unless its own tokens and owner are configured.
 	if cfg.MPDImport.Enabled() {
 		importer := s.videoHandler.MPDImporter(cfg.MPDImport)

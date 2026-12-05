@@ -58,6 +58,8 @@ func slogMiddleware(next http.Handler) http.Handler {
 
 var shortWatchPath = regexp.MustCompile(`^/` + sharelink.TokenPattern + `(?:/|$)`)
 
+var canonicalUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
 func loggedPath(path string) string {
 	for _, prefix := range []string{"/api/watch/playlist/", "/watch/playlist/", "/embed/playlist/", "/watch/", "/embed/", "/api/watch/"} {
 		if rest, ok := strings.CutPrefix(path, prefix); ok && rest != "" {
@@ -69,6 +71,24 @@ func loggedPath(path string) string {
 			default:
 				return prefix + "{redacted}"
 			}
+		}
+	}
+	// A stable playback URL's token is its only credential.
+	if rest, ok := strings.CutPrefix(path, "/api/mpd/playback/"); ok && rest != "" {
+		return "/api/mpd/playback/{redacted}"
+	}
+	// The service routes' ID is logged only in its canonical form: anything else
+	// could be whatever the caller sent, a share token included.
+	if rest, ok := strings.CutPrefix(path, "/api/integrations/mpd/videos/"); ok {
+		id, action, _ := strings.Cut(rest, "/")
+		if canonicalUUID.MatchString(id) {
+			return path
+		}
+		switch action {
+		case "transcript", "password", "publication", "patient-summary", "retry", "playback":
+			return "/api/integrations/mpd/videos/{invalid}/" + action
+		default:
+			return "/api/integrations/mpd/videos/{invalid}"
 		}
 	}
 	if strings.HasPrefix(path, "/api/videos/") && strings.HasSuffix(path, "/oembed") {

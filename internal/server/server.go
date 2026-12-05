@@ -107,6 +107,9 @@ type Server struct {
 	version             string
 }
 
+// videoRate is the /api/videos bucket's refill a second. Tests make it negligible.
+var videoRate = 2.0
+
 func New(cfg Config) *Server {
 	r := chi.NewRouter()
 	r.Use(slogMiddleware)
@@ -455,7 +458,7 @@ func (s *Server) routes() {
 			}
 		})
 
-		s.videoLimiter = ratelimit.NewLimiter(2, 10)
+		s.videoLimiter = ratelimit.NewLimiter(videoRate, 10)
 		videoLimiter := s.videoLimiter
 		s.router.Route("/api/videos", func(r chi.Router) {
 			r.Use(videoLimiter.Middleware)
