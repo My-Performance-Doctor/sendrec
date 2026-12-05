@@ -341,10 +341,12 @@
           "type": "string"
         },
         "videoUrl": {
+          "description": "The stable playback URL, {BASE_URL}/api/mpd/playback/{playbackToken}. Each GET or HEAD on it is checked again and answers 302 to a newly signed five-minute link to the video. Treat it as a secret until expiresAt.",
           "title": "Videourl",
           "type": "string"
         },
         "expiresAt": {
+          "description": "The playback token's expiry, RFC 3339 UTC: twice the recording's length plus five minutes, at least 15 minutes and at most an hour after issue. posterUrl and transcriptUrl expire five minutes after issue, before this.",
           "format": "date-time",
           "title": "Expiresat",
           "type": "string"
@@ -452,8 +454,8 @@
       "videoId": "11111111-1111-4111-8111-111111111111",
       "mediaVersion": 1,
       "contentType": "video/mp4",
-      "videoUrl": "https://storage.example.test/recordings/synthetic.mp4?X-Amz-Expires=300",
-      "expiresAt": "2030-01-01T00:05:00Z",
+      "videoUrl": "https://sendrec.example.test/api/mpd/playback/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "expiresAt": "2030-01-01T00:15:00Z",
       "durationSeconds": 42,
       "posterUrl": "https://storage.example.test/recordings/synthetic.jpg?X-Amz-Expires=300",
       "transcriptUrl": null

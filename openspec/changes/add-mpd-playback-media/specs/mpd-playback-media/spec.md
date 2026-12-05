@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The service credential gets short-lived playback links
-SendRec SHALL answer the MPD service credential's playback request for a recording in its workspace with links to the video, its poster and its captions, each signed for at most five minutes, and SHALL NOT open a playback session or record a view.
+SendRec SHALL answer the MPD service credential's playback request for a recording in its workspace with a stable playback URL for the video, as `add-mpd-stable-playback-url` defines it, and links to its poster and captions, each signed for at most five minutes, and SHALL NOT open a playback session or record a view. `expiresAt` SHALL be the stable URL's token expiry.
 
 #### Scenario: A published recording
 - **WHEN** mpd-api asks for playback of a ready, published, normalized MP4 recording at its current media version
@@ -27,7 +27,7 @@ SendRec SHALL refuse the playback request, without any link, when the recording 
 - **THEN** SendRec answers 409 and names the reason
 
 ### Requirement: Failures are not misses
-SendRec SHALL answer 503 `media unavailable`, with no link, when it cannot read the recording or cannot sign every link, and SHALL log a failed read apart from a missing recording.
+SendRec SHALL answer 503 `media unavailable`, with no link, when it cannot read the recording, cannot sign every link or cannot store the playback token, and SHALL log a failed read apart from a missing recording.
 
 #### Scenario: The database cannot be read
 - **WHEN** the recording's lookup fails for a reason other than finding no row
@@ -38,11 +38,11 @@ SendRec SHALL answer 503 `media unavailable`, with no link, when it cannot read 
 - **THEN** SendRec answers 503 and returns none of the links
 
 ### Requirement: Signed links stay out of the logs
-SendRec SHALL log each playback request that reaches the handler, after authentication and the rate limit, with its validated video ID, media version and outcome, refused bodies included, and SHALL NOT log a signed link, the request body or a path value that is not a UUID.
+SendRec SHALL log each playback request that reaches the handler, after authentication and the rate limit, with its validated video ID, media version and outcome, refused bodies included, and SHALL NOT log a signed link, the stable playback URL or its token, the request body or a path value that is not a UUID.
 
 #### Scenario: A link is issued
 - **WHEN** SendRec signs playback links
-- **THEN** its log line names the video and media version and contains no link
+- **THEN** its log line names the video and media version and contains no link, stable URL or token
 
 #### Scenario: The path is not a UUID
 - **WHEN** a request with a valid body names a video ID that is not a UUID in its canonical 36-character form
