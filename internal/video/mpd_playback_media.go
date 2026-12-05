@@ -45,11 +45,15 @@ func canonicalUUID(v string) (string, bool) {
 			if c != '-' {
 				return "", false
 			}
-		} else if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+		} else if !isHexDigit(c) {
 			return "", false
 		}
 	}
 	return strings.ToLower(v), true
+}
+
+func isHexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
 // PlaybackMedia signs short-lived links to a recording's media for mpd-api, which
