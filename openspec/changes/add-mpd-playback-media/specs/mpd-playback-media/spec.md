@@ -38,12 +38,12 @@ SendRec SHALL answer 503 `media unavailable`, with no link, when it cannot read 
 - **THEN** SendRec answers 503 and returns none of the links
 
 ### Requirement: Signed links stay out of the logs
-SendRec SHALL log each authenticated playback request's validated video ID, media version and outcome, refused bodies included, and SHALL NOT log a signed link, the request body or a path value that is not a UUID.
+SendRec SHALL log each playback request that reaches the handler, after authentication and the rate limit, with its validated video ID, media version and outcome, refused bodies included, and SHALL NOT log a signed link, the request body or a path value that is not a UUID.
 
 #### Scenario: A link is issued
 - **WHEN** SendRec signs playback links
 - **THEN** its log line names the video and media version and contains no link
 
 #### Scenario: The path is not a UUID
-- **WHEN** the path's video ID is not a UUID
+- **WHEN** a request with a valid body names a video ID that is not a UUID in its canonical 36-character form
 - **THEN** SendRec answers the uniform 404 and logs a fixed placeholder instead of the path value

@@ -231,6 +231,9 @@ func TestMPDPlaybackMediaStaysInItsWorkspace(t *testing.T) {
 			if w.Code != 404 {
 				t.Fatalf("%d %s", w.Code, w.Body.String())
 			}
+			if n := len(playbackSigner(a).durations); n != 0 {
+				t.Fatalf("signed %d links before refusing", n)
+			}
 			if first == "" {
 				first = w.Body.String()
 			} else if w.Body.String() != first {
@@ -243,8 +246,8 @@ func TestMPDPlaybackMediaStaysInItsWorkspace(t *testing.T) {
 	r = withURLParam(r, "videoId", id)
 	w := httptest.NewRecorder()
 	a.Authenticate(http.HandlerFunc(a.PlaybackMedia)).ServeHTTP(w, r)
-	if w.Code != 401 {
-		t.Fatalf("no credential: %d", w.Code)
+	if w.Code != 401 || len(playbackSigner(a).durations) != 0 {
+		t.Fatalf("no credential: %d, signed %d", w.Code, len(playbackSigner(a).durations))
 	}
 }
 
@@ -273,6 +276,67 @@ func TestMPDPlaybackMediaLogsOnlyAValidatedID(t *testing.T) {
 	}
 }
 
+// Only the canonical form reaches the database or the log, lower-cased.
+func TestMPDPlaybackMediaAcceptsOnlyCanonicalUUIDs(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"canonical lower", "6666666a-6666-4666-8666-666666666666", "6666666a-6666-4666-8666-666666666666"},
+		{"canonical upper", "6666666A-6666-4666-8666-66666666666B", "6666666a-6666-4666-8666-66666666666b"},
+		{"unhyphenated", "6666666a666646668666666666666666", mpdPlaybackInvalidID},
+		{"braces", "{6666666a-6666-4666-8666-666666666666}", mpdPlaybackInvalidID},
+		{"URN", "urn:uuid:6666666a-6666-4666-8666-666666666666", mpdPlaybackInvalidID},
+		{"wrong separators", "6666666a_6666-4666-8666-666666666666", mpdPlaybackInvalidID},
+		{"separator moved", "6666666-a6666-4666-8666-666666666666", mpdPlaybackInvalidID},
+		{"not hex", "6666666g-6666-4666-8666-666666666666", mpdPlaybackInvalidID},
+		{"too short", "6666666a-6666-4666-8666-66666666666", mpdPlaybackInvalidID},
+		{"too long", "6666666a-6666-4666-8666-6666666666666", mpdPlaybackInvalidID},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var asked []any
+			h := NewHandler(noRowsDB{seen: &asked}, &recordingSigner{}, "https://sendrec.example.test", 0, 0, 0, 0, "synthetic-hmac-key", true)
+			a := h.MPDAdapter(MPDServiceConfig{Enabled: true, WorkspaceID: "55555555-5555-4555-8555-555555555555", TenantID: "44444444-4444-4444-8444-444444444444", TokenHashes: syntheticTokenHashes()})
+			logs := captureLogs(t)
+			w := playbackRequest(a, c.in, `{"mediaVersion":1}`)
+			if w.Code != 404 || strings.TrimSpace(w.Body.String()) != `{"error":"recording unavailable"}` {
+				t.Fatalf("%d %s", w.Code, w.Body.String())
+			}
+			if !strings.Contains(logs.String(), "video_id="+c.want+" ") {
+				t.Fatalf("log: %s", logs.String())
+			}
+			if c.want == mpdPlaybackInvalidID {
+				if len(asked) != 0 || strings.Contains(logs.String(), c.in) {
+					t.Fatalf("invalid ID reached the lookup (%v) or the log", asked)
+				}
+			} else if len(asked) == 0 || asked[0] != c.want {
+				t.Fatalf("looked up %v, want %s", asked, c.want)
+			}
+		})
+	}
+}
+
+// What the decoder does with repeated and differently spelled keys: unknown
+// fields are refused, the name matches in any case, a repeated key takes its
+// last value, a later null keeps an earlier integer, and an earlier value of the
+// wrong type is refused even when a later one is good. A body that passes
+// reaches the lookup, here a miss.
+func TestMPDPlaybackMediaBodyDecoding(t *testing.T) {
+	h := NewHandler(noRowsDB{}, &recordingSigner{}, "https://sendrec.example.test", 0, 0, 0, 0, "synthetic-hmac-key", true)
+	a := h.MPDAdapter(MPDServiceConfig{Enabled: true, WorkspaceID: "55555555-5555-4555-8555-555555555555", TenantID: "44444444-4444-4444-8444-444444444444", TokenHashes: syntheticTokenHashes()})
+	for body, want := range map[string]int{
+		`{"mediaVersion":1}`:                     404,
+		`{"MEDIAVERSION":1}`:                     404,
+		`{"mediaVersion":0,"mediaVersion":1}`:    404,
+		`{"mediaVersion":1,"mediaVersion":0}`:    400,
+		`{"mediaVersion":1,"mediaVersion":null}`: 404,
+		`{"mediaVersion":"1","mediaVersion":1}`:  400,
+		`{"mediaVersion":1,"other":1}`:           400,
+		`{"mediaVersion":1} {}`:                  400,
+	} {
+		if w := playbackRequest(a, "66666666-6666-4666-8666-666666666666", body); w.Code != want {
+			t.Errorf("%s: %d, want %d", body, w.Code, want)
+		}
+	}
+}
+
 // failingDB fails every lookup the way a lost connection or a timeout would.
 type failingDB struct{ database.DBTX }
 
@@ -282,10 +346,18 @@ type failingRow struct{}
 
 func (failingRow) Scan(...any) error { return errors.New("synthetic connection failure") }
 
-// noRowsDB finds nothing.
-type noRowsDB struct{ database.DBTX }
+// noRowsDB finds nothing, and records the first argument of each lookup when asked.
+type noRowsDB struct {
+	database.DBTX
+	seen *[]any
+}
 
-func (noRowsDB) QueryRow(context.Context, string, ...any) pgx.Row { return noRows{} }
+func (d noRowsDB) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
+	if d.seen != nil && len(args) > 0 {
+		*d.seen = append(*d.seen, args[0])
+	}
+	return noRows{}
+}
 
 type noRows struct{}
 
@@ -344,8 +416,12 @@ func TestMPDPlaybackMediaFollowsLegacyAdmission(t *testing.T) {
 		t.Fatalf("current admission: %d %s", w.Code, w.Body.String())
 	}
 	mustExec(t, db, `UPDATE mpd_video_state SET legacy_link_tenant=gen_random_uuid() WHERE video_id=$1`, id)
+	signed := len(playbackSigner(a).durations)
 	w := playbackRequest(a, id, `{"mediaVersion":1}`)
 	if w.Code != 409 || !strings.Contains(w.Body.String(), `"error":"recording link closed"`) {
 		t.Fatalf("stale admission: %d %s", w.Code, w.Body.String())
+	}
+	if n := len(playbackSigner(a).durations) - signed; n != 0 {
+		t.Fatalf("signed %d links for a stale admission", n)
 	}
 }

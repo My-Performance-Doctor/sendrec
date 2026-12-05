@@ -6,11 +6,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/sendrec/sendrec/internal/httputil"
 )
 
@@ -33,16 +33,34 @@ type MPDPlaybackMedia struct {
 // which could be anything the caller sent, a share token included.
 const mpdPlaybackInvalidID = "invalid"
 
+// canonicalUUID accepts only the 36-character hyphenated form, in either case,
+// and returns it in lower case.
+func canonicalUUID(v string) (string, bool) {
+	if len(v) != 36 {
+		return "", false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return "", false
+			}
+		} else if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return "", false
+		}
+	}
+	return strings.ToLower(v), true
+}
+
 // PlaybackMedia signs short-lived links to a recording's media for mpd-api, which
 // plays it to signed-in patients. It hands out only what the patient link would
 // show: the media version the caller holds, ready, normalized MP4, published and
 // open. It opens no playback session and records no view. Signed links are never
 // logged.
 func (a *MPDAdapter) PlaybackMedia(w http.ResponseWriter, r *http.Request) {
-	var parsed pgtype.UUID
-	id := mpdPlaybackInvalidID
-	if parsed.Scan(chi.URLParam(r, "videoId")) == nil && parsed.Valid {
-		id = parsed.String()
+	id, ok := canonicalUUID(chi.URLParam(r, "videoId"))
+	if !ok {
+		id = mpdPlaybackInvalidID
 	}
 	var request struct {
 		MediaVersion int `json:"mediaVersion"`

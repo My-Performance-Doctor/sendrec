@@ -108,8 +108,11 @@ func TestMPDPreviewRejectsOversizedRedeemBeforeDatabase(t *testing.T) {
 	}
 }
 
-// The playback route shares the /api/videos limit: 2 requests a second, bursts of 10, per client.
-func TestMPDPlaybackRouteIsRateLimited(t *testing.T) {
+// The playback route has a bucket of its own, of 40, counted only after
+// authentication. The refill is set too slow to add a token during the test, so
+// the 41st request is refused however long the test takes.
+func TestMPDPlaybackRouteHasItsOwnRateLimit(t *testing.T) {
+	defer server.SetMPDPlaybackRefill(1e-9)()
 	token := strings.Repeat("s", 32)
 	sum := sha256.Sum256([]byte(token))
 	db, err := pgxmock.NewPool()
@@ -119,21 +122,52 @@ func TestMPDPlaybackRouteIsRateLimited(t *testing.T) {
 	defer db.Close()
 	srv := server.New(server.Config{DB: db, Storage: &mockStorage{}, JWTSecret: "synthetic", BaseURL: "https://sendrec.example.test",
 		MPDService: video.MPDServiceConfig{Enabled: true, TokenHashes: []string{hex.EncodeToString(sum[:])}}})
-	post := func() *httptest.ResponseRecorder {
+	send := func(addr, method, path, credential string) int {
 		// An empty body is refused before any lookup, so only the limiter is exercised.
-		r := httptest.NewRequest(http.MethodPost, "/api/integrations/mpd/videos/11111111-1111-4111-8111-111111111111/playback", nil)
-		r.Header.Set("Authorization", "Bearer "+token)
+		r := httptest.NewRequest(method, path, nil)
+		r.RemoteAddr = addr
+		if credential != "" {
+			r.Header.Set("Authorization", "Bearer "+credential)
+		}
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, r)
-		return w
+		return w.Code
 	}
-	for i := 0; i < 10; i++ {
-		if w := post(); w.Code != 400 {
-			t.Fatalf("request %d: %d %s", i, w.Code, w.Body.String())
+	const playback = "/api/integrations/mpd/videos/11111111-1111-4111-8111-111111111111/playback"
+	const videos = "/api/videos/11111111-1111-4111-8111-111111111111/mpd"
+	exhaust := func(addr string) {
+		t.Helper()
+		for i := 0; i < 40; i++ {
+			if code := send(addr, http.MethodPost, playback, token); code != 400 {
+				t.Fatalf("playback request %d: %d", i+1, code)
+			}
+		}
+		if code := send(addr, http.MethodPost, playback, token); code != 429 {
+			t.Fatalf("playback request 41: %d", code)
 		}
 	}
-	if w := post(); w.Code != 429 || w.Header().Get("Retry-After") == "" {
-		t.Fatalf("limited request %d %s", w.Code, w.Body.String())
+
+	// Unauthenticated video traffic and unauthenticated playback requests from
+	// the same address leave the playback budget whole.
+	const first = "198.51.100.10:1234"
+	for i := 0; i < 30; i++ {
+		send(first, http.MethodGet, videos, "")
+	}
+	if code := send(first, http.MethodGet, videos, ""); code != 429 {
+		t.Fatalf("video routes not limited: %d", code)
+	}
+	for i := 0; i < 50; i++ {
+		if code := send(first, http.MethodPost, playback, "wrong-"+token); code != 401 {
+			t.Fatalf("unauthenticated playback: %d", code)
+		}
+	}
+	exhaust(first)
+
+	// Spent playback leaves the video routes alone.
+	const second = "198.51.100.20:1234"
+	exhaust(second)
+	if code := send(second, http.MethodGet, videos, ""); code != 401 {
+		t.Fatalf("playback throttled the video routes: %d", code)
 	}
 	if err := db.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

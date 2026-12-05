@@ -3,9 +3,15 @@ package server
 import (
 	"github.com/go-chi/chi/v5"
 	"github.com/sendrec/sendrec/internal/mpd"
+	"github.com/sendrec/sendrec/internal/ratelimit"
 	"github.com/sendrec/sendrec/internal/video"
 	"net/http"
 )
+
+// The playback route's own limit, a starting point the service's owner may
+// change. Its caller sits behind one address for every viewer and asks once when
+// a video opens and once more every few minutes for each viewer still playing.
+var mpdPlaybackRate, mpdPlaybackBurst = 10.0, 40
 
 func (s *Server) registerMPDMediaRoutes(cfg Config) {
 	if cfg.Readiness != nil {
@@ -19,6 +25,7 @@ func (s *Server) registerMPDMediaRoutes(cfg Config) {
 	}
 	s.videoHandler.BoundMPDMediaURLs()
 	adapter := s.videoHandler.MPDAdapter(cfg.MPDService)
+	playbackLimiter := ratelimit.NewLimiter(mpdPlaybackRate, mpdPlaybackBurst)
 	s.router.Route("/api/integrations/mpd/videos/{videoId}", func(r chi.Router) {
 		r.Use(adapter.Authenticate)
 		r.Get("/", adapter.Metadata)
@@ -27,8 +34,9 @@ func (s *Server) registerMPDMediaRoutes(cfg Config) {
 		r.Put("/publication", adapter.Publication)
 		r.Put("/patient-summary", adapter.PatientSummary)
 		r.Post("/retry", adapter.Retry)
-		// Signing links is the one service route limited, in the /api/videos bucket.
-		r.With(s.videoLimiter.Middleware).Post("/playback", adapter.PlaybackMedia)
+		// Signing links is the one service route limited, in a bucket of its own
+		// and after authentication, so other traffic cannot use up its budget.
+		r.With(playbackLimiter.Middleware).Post("/playback", adapter.PlaybackMedia)
 	})
 	// SNDR-1's operator import, off unless its own tokens and owner are configured.
 	if cfg.MPDImport.Enabled() {
