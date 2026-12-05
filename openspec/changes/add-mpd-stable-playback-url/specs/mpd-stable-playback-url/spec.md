@@ -35,11 +35,11 @@ SendRec SHALL mint each playback token from 32 random bytes, written as 64 lower
 - **THEN** the database holds its digest and not the token
 
 ### Requirement: The stable URL redirects to a fresh five-minute link
-SendRec SHALL answer `GET` and `HEAD` on `/api/mpd/playback/{playbackToken}`, without any credential, with `302`, `Cache-Control: no-store`, an empty body and a `Location` that is a newly signed link to the token's recording video, valid for at most five minutes. It SHALL open no playback session and record no view.
+SendRec SHALL answer `GET` and `HEAD` on `/api/mpd/playback/{playbackToken}`, without any credential, with `302`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, an empty body and a `Location` that is a newly signed link to the token's recording video, valid for at most five minutes. It SHALL open no playback session and record no view.
 
 #### Scenario: A live token
 - **WHEN** a player requests the stable URL with a live token for a recording that is still playable
-- **THEN** SendRec answers 302 to a newly signed five-minute link to the video, with `no-store` and an empty body
+- **THEN** SendRec answers 302 to a newly signed five-minute link to the video, with `no-store`, `no-referrer` and an empty body
 
 #### Scenario: Repeated requests
 - **WHEN** a player requests the same stable URL twice
@@ -48,6 +48,10 @@ SendRec SHALL answer `GET` and `HEAD` on `/api/mpd/playback/{playbackToken}`, wi
 #### Scenario: HEAD
 - **WHEN** a player sends `HEAD` to the stable URL
 - **THEN** SendRec runs the same checks and gives the same answer as for `GET`
+
+#### Scenario: Every answer keeps the URL to itself
+- **WHEN** the stable route answers 302, 404, 429 or 503
+- **THEN** the answer carries `Cache-Control: no-store` and `Referrer-Policy: no-referrer`
 
 #### Scenario: No session or view
 - **WHEN** SendRec redirects a stable URL
@@ -69,7 +73,7 @@ SendRec SHALL check each stable URL request, in one scoped query joined to the t
 - **THEN** every stable URL is refused
 
 ### Requirement: Stable URL refusals reveal nothing
-SendRec SHALL answer every refusal of a stable URL request, whether a gate failed or the token is unknown, malformed or expired, with `404`, the same fixed body and `Cache-Control: no-store`. It SHALL refuse a token that is not 64 lowercase hex characters by its form, before any lookup. It SHALL answer `503` with a generic body and `no-store` when the lookup or the signing fails.
+SendRec SHALL answer every refusal of a stable URL request, whether a gate failed or the token is unknown, malformed or expired, with `404`, the same fixed body, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. It SHALL refuse a token that is not 64 lowercase hex characters by its form, before any lookup. It SHALL answer `503` with a generic body and `no-store` when the lookup or the signing fails.
 
 #### Scenario: Refusals are identical
 - **WHEN** one request has an unknown token, another a malformed one, another an expired one and another a token for an unpublished recording
@@ -95,7 +99,7 @@ SendRec SHALL NOT write a playback token to any log it writes itself. The access
 - **THEN** neither log line contains the token, and the handler's line names the placeholder
 
 ### Requirement: The stable route is rate limited by token and by address
-SendRec SHALL limit stable URL requests per token digest (5 a second with bursts of 40) and SHALL limit requests with unknown or malformed tokens per client address (10 a second with bursts of 40). It SHALL refuse an address whose miss bucket is empty before any lookup. A refused request SHALL get `429` with `Retry-After`, `Cache-Control: no-store` and the body `{"error":"too many requests"}`.
+SendRec SHALL limit stable URL requests per token digest (5 a second with bursts of 40, provisional) and SHALL limit requests with unknown or malformed tokens per client address (10 a second with bursts of 40). A refused request SHALL get `429` with `Retry-After: 1`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and the body `{"error":"too many requests"}`.
 
 #### Scenario: One viewer scrubbing
 - **WHEN** one token spends its bucket
@@ -107,7 +111,14 @@ SendRec SHALL limit stable URL requests per token digest (5 a second with bursts
 
 #### Scenario: The 429 answer
 - **WHEN** either limiter refuses a request
-- **THEN** the answer carries `Retry-After`, `Cache-Control: no-store` and the standard body
+- **THEN** the answer carries `Retry-After: 1`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and the standard body
+
+### Requirement: An unknown token allocates nothing
+SendRec SHALL refuse an address whose miss bucket is empty before any lookup, then refuse a malformed token by its form, then look the token up. On no live row it SHALL spend the address's miss bucket and refuse. Only on a live row SHALL it spend, and so create, the token's bucket, before it applies the gates and signs.
+
+#### Scenario: Unknown tokens allocate nothing
+- **WHEN** one address sends many well-formed tokens that match no live row
+- **THEN** no bucket is created for any of those tokens, and only the address's miss bucket is spent
 
 ### Requirement: Expired playback tokens are removed
 SendRec SHALL delete expired playback token rows in the existing expiry sweep, in bounded batches, as it deletes expired preview sessions.

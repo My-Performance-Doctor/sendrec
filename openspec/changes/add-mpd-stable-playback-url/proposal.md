@@ -22,24 +22,24 @@ The app team ran this on 5 December on the iPhone simulator, with the app's unch
 
 ## What Changes
 
-- **A stable playback URL.** A new unauthenticated route, `GET` and `HEAD /api/mpd/playback/{playbackToken}`, on SendRec's own public host. Every request that passes its checks answers `302` with `Cache-Control: no-store`, an empty body and a `Location` that is a fresh five-minute link to the recording's video. The link comes from the existing signer, through `boundedMPDStorage`. The five-minute rule does not change.
+- **A stable playback URL.** A new unauthenticated route, `GET` and `HEAD /api/mpd/playback/{playbackToken}`, on SendRec's own public host. Every request that passes its checks answers `302` with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, an empty body and a `Location` that is a fresh five-minute link to the recording's video. The link comes from the existing signer, through `boundedMPDStorage`. The five-minute rule does not change.
 - **It is safer than a longer link.** Revocation is checked on every request, not once per link. No object link outlives five minutes. Unpublishing, deletion, expiry, a new media version or switching the email gate on stops the next range request, and an object link already issued lives out at most five minutes, as now.
 - **Every request is checked again.** One scoped query, joined to the token row, re-checks all that `PlaybackMedia` checks today: the configured tenant and workspace, and a managed workspace; not deleted; `ready`; the token's media version; a normalized MP4; published; not expired; the link not closed (a password-required recording without its password, or a legacy link that is no longer current); and the email gate off. The route also refuses when `MPD_SERVICE_ENABLED` is off. Both routes read their gates from one shared function, so they cannot drift apart.
-- **One refusal.** A refused gate, an unknown, malformed or expired token and a switched-off service all get the same `404` with a fixed body and `no-store`, so the route says nothing about why. A malformed token is refused by its form before any lookup. A failed lookup or a failed signing gets a generic `503`.
+- **One refusal.** A refused gate, an unknown, malformed or expired token and a switched-off service all get the same `404` with a fixed body, `no-store` and `no-referrer`, so the route says nothing about why. A malformed token is refused by its form before any lookup. A failed lookup or a failed signing gets a generic `503`.
 - **The token.** The existing service route `POST /api/integrations/mpd/videos/{videoId}/playback` mints it. That route keeps every check, its limiter and its logging. The token is 32 random bytes from `randomProof`, written as 64 lowercase hex characters, shown once in the response. SendRec stores only its SHA-256 digest (`tokenDigest`), with the video ID, media version, tenant, workspace, issue time and expiry. This follows the preview session in `mpd_preview.go`, migration `000073`. Expired rows are removed by the sweep that already removes expired preview handoffs and sessions, `mpd.CleanupExpired`, which the cleanup loop runs every 10 minutes in batches of up to 10,000 rows a statement.
 - **A new token on every call.** Each playback call mints a new token. Older tokens for the same recording stay valid until they expire; minting does not revoke them.
 - **The token's life** is `clamp(2 × durationSeconds + 300 s, 900 s, 3600 s)`, or 900 s when the length is unknown (`videos.duration` is 0). It is longer than the video because viewers pause. The cap can be an hour because the token is checked again on every request.
 - **The response changes in place.** In the playback route's 200, `videoUrl` becomes the stable URL and `expiresAt` the token's expiry. `posterUrl` and `transcriptUrl` stay five-minute object links: a player fetches each once, at the start.
 - **The token stays out of the application's logs.** `loggedPath` redacts the token segment, as it does for the share token on `/api/watch/…` paths. The handler logs the video ID from the token row (or a fixed placeholder when there is no row), the outcome and the status. Logs kept in front of the application are a separate matter: see "Logs in front of the application".
-- **Rate limits.** The route sees every range request a player makes: about a dozen in two minutes for one throttled viewer in the test, and more on seeks. Two new instances of the existing limiter type: one keyed on the token's digest, 5 a second with bursts of 40, so one viewer scrubbing cannot starve others; and one keyed on client address for unknown or malformed tokens, 10 a second with bursts of 40, so guessing is bounded. A `429` carries `Retry-After`, `no-store` and the standard body.
+- **Rate limits.** The route sees every range request a player makes: about a dozen in two minutes for one throttled viewer in the test, and more on seeks. Two new instances of the existing limiter type: one keyed on the token's digest, 5 a second with bursts of 40, so one viewer scrubbing cannot starve others; and one keyed on client address for unknown or malformed tokens, 10 a second with bursts of 40, so guessing is bounded. The per-token size is provisional: the app team will measure an aggressive scrub, and the number may change before this ships. Both sizes are named constants in one place. A `429` carries `Retry-After: 1`, `no-store`, `no-referrer` and the standard body. The wait is short because a player cannot read it: it sees only a failed range request.
 - **No session, no view.** The route opens no playback session and records no view, as #53.
 - **Four notes from #53's final review**, folded in as tasks: the README's 404 wording, the limiter test's 429 assertions, the scope of the "path value that is not a UUID" logging rule, and the limiter test's video bucket refill.
 
 ### What the code makes awkward
 
 - **The existing limiter keys only on client address.** `ratelimit.Limiter.Middleware` always keys on `httputil.ClientIP`. Its bucket method, `allow(key string)`, takes any key but is unexported. The smallest extension is two exported methods on the same type: `Allow(key string) bool`, which spends a token as `allow` does, and `Exhausted(key string) bool`, which reports without spending that a key's bucket holds less than one token. `Middleware` does not change.
-- **Guessing must be bounded before the lookup.** Each guess is a fresh token, so a bucket keyed on the token does nothing against guessing. The route checks `Exhausted` on the address bucket first and refuses with 429 before any lookup. It spends from the address bucket only on a malformed token or a lookup that finds no live row.
-- **The shared limiter's 429 does not set `no-store`.** On #53's playback route the header comes from `Authenticate`, which runs first. The stable route has no `Authenticate`, so it sets `Cache-Control: no-store` in its own first middleware.
+- **Guessing must be bounded before the lookup, and must allocate nothing.** Each guess is a fresh token, so a bucket keyed on the token does nothing against guessing, and creating one per guess would let a guesser fill memory. The order is: check `Exhausted` on the address bucket and refuse with 429; check the token's form; run the one scoped lookup; on no live row, spend the address bucket and answer 404; on a live row, spend the token's bucket (429 when it is empty); apply the gates; sign; answer 302. The address bucket is spent only on a malformed token or a lookup that finds no live row, and a token's bucket is created only after the lookup finds a live row for it.
+- **The shared limiter's 429 does not set `no-store`.** On #53's playback route the header comes from `Authenticate`, which runs first. The stable route has no `Authenticate`, so it sets `Cache-Control: no-store` and `Referrer-Policy: no-referrer` in its own first middleware, so every answer it gives carries both. The server's security headers already send `no-referrer` on every response; the route does not rely on them.
 - **Limits are per task.** Buckets live in each task's memory, so a deployment with more than one task allows up to that multiple. This is true of every existing limiter.
 - **chi does not answer `HEAD` for a `GET` route.** The route registers both, as the brand font route does.
 - **`expiresAt` no longer bounds every link.** #53's README says `expiresAt` is "no later than the links' own expiry". After this change, poster and captions links expire five minutes after issue, earlier than `expiresAt`. A caller that needs them again must call the playback route again.
@@ -71,6 +71,10 @@ SendRec builds the stable URL as it builds every absolute public URL today: from
 
 The caller's app asks for playback again as `expiresAt` nears and is given a new stable URL. Changing to it is a source swap, with the first-frame flash described above. With the proposed life, at least twice the video's length plus five minutes, this should be rare. Below the cap, it needs pauses adding up to more than the video's length plus five minutes. The cap applies to videos over about 27 minutes (1,650 seconds); for those, it needs pauses adding up to more than the hour less the video's length, so a video close to an hour long has little room. A recording of an hour or more always needs at least one swap; open question 1 covers this. The app covers it by holding the current frame over the swap.
 
+## What a player sees when it is refused
+
+A player cannot read a status. After a 404 mid-play, because the recording was unpublished, deleted, given new media or gated, or because the token expired, the next range request fails. After a 429 the player also sees only a failed range request, and cannot tell it from a 404. Bytes already buffered keep playing. The caller's app recovers by asking for playback again, which either gives a new stable URL or says why the recording cannot play.
+
 ## How large the table can grow
 
 There is one row per playback call. The playback route's own limiter bounds how fast rows can be created: 10 a second with bursts of 40 per client address, in each task. That is at most about 36,000 rows an hour per caller address per task, and at most about 6,000 in each 10-minute sweep interval. The sweep removes up to 10,000 expired rows a tick, so it keeps up with one caller address on one task at full rate. Every row expires within an hour, so the table never holds more than about an hour of calls, whatever happens. A real caller asks once when a video opens and again only as a token nears expiry, far below the limit.
@@ -95,7 +99,7 @@ The application cannot redact a log kept in front of it. This proposal therefore
 
 ## What a leaked token gives
 
-The video of one recording, at one media version, for the token's remaining life, and only while the recording stays playable. It does not reach the poster, the captions, other recordings or any other route. Like the service route that mints it, it bypasses the recording's passcode by design: the caller authenticates its own viewer. Anyone holding a redirect target can download that one object until the link expires, as with #53. This is not copy protection.
+The video of one recording, at one media version, for the token's remaining life, and only while the recording stays playable. It does not reach the poster, the captions, other recordings or any other route. A holder can mint nothing and reach nothing else: no other recording, no poster or captions, no API route. Like the service route that mints it, it bypasses the recording's passcode by design: the caller authenticates its own viewer. Anyone holding a redirect target can download that one object until the link expires, as with #53. This is not copy protection.
 
 The stable URL appears in the playback route's response body to the caller. The caller must treat it as a secret for its life and keep it out of its own logs, as it must for today's signed links.
 
@@ -122,7 +126,7 @@ A token can also leak through a log kept in front of SendRec that records reques
    token_hash TEXT PRIMARY KEY,
    video_id UUID NOT NULL,
    media_version INTEGER NOT NULL,
-   tenant_id TEXT NOT NULL,
+   tenant_id UUID NOT NULL,
    workspace_id UUID NOT NULL,
    issued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
    expires_at TIMESTAMPTZ NOT NULL,
@@ -131,7 +135,7 @@ A token can also leak through a log kept in front of SendRec that records reques
   CREATE INDEX mpd_playback_tokens_expires ON mpd_playback_tokens(expires_at);
   ```
 
-  The columns' types must match `mpd_video_state.tenant_id` and `videos.organization_id` when built. The down migration drops the table: every outstanding stable URL stops working, and callers fall back to asking again.
+  The columns' types match `mpd_video_state.tenant_id` and `videos.organization_id`, both `UUID`. The down migration drops the table: every outstanding stable URL stops working, and callers fall back to asking again.
 - `internal/video`: the token minting in `PlaybackMedia`, the new handler and the shared gate function. `internal/mpd/cleanup.go`: one more statement. `internal/ratelimit`: two exported methods. `internal/server`: the route, its limiters and `loggedPath`.
 - Tests, `docs/mpd/README.md` and `docs/mpd/contracts.json`.
 - No new setting. The route is off when `MPD_SERVICE_ENABLED` is off.
@@ -139,8 +143,8 @@ A token can also leak through a log kept in front of SendRec that records reques
 ## Open questions for the service's owner
 
 1. **Token life cap.** An hour is proposed. A shorter cap means a viewer who pauses longer must have the caller ask again.
-2. **Limiter sizes.** 5 a second with bursts of 40 per token, and 10 a second with bursts of 40 per address for misses. Both are starting points.
-3. **In place or a new field.** `videoUrl` changes meaning in place. That is safe because today's caller fails closed to the patient link when it sees the new answer, and it must be updated first anyway. The alternative is a new field, such as `streamUrl`, beside an unchanged `videoUrl` and a five-minute `expiresAt`. It would let caller and service deploy in either order, at the cost of two video fields with different rules.
+2. **Limiter sizes.** 5 a second with bursts of 40 per token, and 10 a second with bursts of 40 per address for misses. Both are starting points. The per-token size is provisional until the app team has measured an aggressive scrub.
+3. **In place or a new field.** `videoUrl` changes meaning in place. That is safe because today's caller fails closed to the patient link when it sees the new answer, and it must be updated first anyway. The alternative is a new field, such as `streamUrl`, beside an unchanged `videoUrl` and a five-minute `expiresAt`. It would let caller and service deploy in either order, at the cost of two video fields with different rules. The proposal's reviewer agrees with changing `videoUrl` in place.
 4. **Anything in front of storage.** The CDK stack has nothing in front of the recordings bucket. Please confirm that no deployment adds a CDN, proxy or other layer there.
 5. **HEAD.** Is `HEAD` wanted? It is proposed because a player may probe the source first. It runs the same checks and answers the same redirect.
 6. **OPTIONS and CORS.** The stable route answers neither. They would be needed only if a browser player were ever to use the stable URL. The native player does not need them, and this change does not add them.
@@ -148,4 +152,4 @@ A token can also leak through a log kept in front of SendRec that records reques
 
 ## Approval and delivery
 
-This is a proposal with no code. `CLAUDE.md` asks for the maintainer's review before apply. It is stacked on `add-mpd-playback-media` (#53), and a human merges it.
+The code implements `tasks.md` in the same pull request. `CLAUDE.md` asks for the maintainer's review, which is still requested before merge. A human merges it.

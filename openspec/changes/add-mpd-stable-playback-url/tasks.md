@@ -10,19 +10,20 @@
 ## 2. The stable route
 
 - [ ] 2.1 Add `Allow(key string) bool` and `Exhausted(key string) bool` to `ratelimit.Limiter`, leaving `Middleware` unchanged. Unit test both, including that `Exhausted` spends nothing.
-- [ ] 2.2 Register `GET` and `HEAD /api/mpd/playback/{playbackToken}` with a first middleware that sets `Cache-Control: no-store`, and two new limiters: per token digest (5/s, burst 40) and per client address for misses (10/s, burst 40), with test setters as `SetMPDPlaybackRefill` does.
-- [ ] 2.3 Write the handler: refuse with 429 when the address miss bucket is `Exhausted`; reject a token that is not 64 lowercase hex characters by form (spend the address bucket, then 404); spend the token bucket (429 when empty); run the one scoped query joined to the live token row and the configured tenant and workspace; spend the address bucket on no row; apply the shared gates; sign the video with the existing bounded signer for five minutes; answer 302 with an empty body. Uniform 404 for every refusal, 503 for a failed lookup or signing. Refuse when `MPD_SERVICE_ENABLED` is off.
+- [ ] 2.2 Register `GET` and `HEAD /api/mpd/playback/{playbackToken}` with a first middleware that sets `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, and two new limiters: per token digest (5/s, burst 40, provisional) and per client address for misses (10/s, burst 40), their sizes named constants in one place, with test setters as `SetMPDPlaybackRefill` does.
+- [ ] 2.3 Write the handler, in this order: refuse with 429 when the address miss bucket is `Exhausted`; reject a token that is not 64 lowercase hex characters by form (spend the address bucket, then 404); run the one scoped query joined to the live token row and the configured tenant and workspace; on no row, spend the address bucket and answer 404; on a live row, spend the token bucket (429 when empty), so a token's bucket is created only for a live row; apply the shared gates; sign the video with the existing bounded signer for five minutes; answer 302 with an empty body. Uniform 404 for every refusal, 503 for a failed lookup or signing, `Retry-After: 1` on 429. Refuse when `MPD_SERVICE_ENABLED` is off.
 - [ ] 2.4 Log one handler line per request with the video ID from the token row or a fixed placeholder, the outcome and the status.
 
 ## 3. Stable route tests
 
-- [ ] 3.1 A live token answers 302, `no-store`, an empty body and a `Location` signed for 300 seconds; two requests give two signed links; `HEAD` answers the same; no session, event or view is written.
+- [ ] 3.1 A live token answers 302, `no-store`, `no-referrer`, an empty body and a `Location` signed for 300 seconds; two requests give two signed links; `HEAD` answers the same; no session, event or view is written.
 - [ ] 3.2 One test per gate, each refused with the uniform 404: other tenant, other workspace, workspace no longer managed, deleted, not ready, other media version, not normalized, not MP4, unpublished, share expired, password required without a password, legacy link no longer current, email gate on, service switched off.
 - [ ] 3.3 Unpublish takes effect on the next request: redirect, unpublish, then the next request with the same token gets the uniform 404.
 - [ ] 3.4 Unknown, malformed (wrong length, upper case, non-hex) and expired tokens get byte-identical answers to a gate refusal. A malformed token makes no database query.
 - [ ] 3.5 A failed lookup and a failed signing each give 503 with no `Location`.
+- [ ] 3.8 Every answer from the stable route (302, 404, 429 and 503) carries `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 - [ ] 3.6 Log redaction: the raw token appears in neither the access log line nor the handler line, for a redirect, a refusal and a malformed token. `loggedPath("/api/mpd/playback/<token>")` is `/api/mpd/playback/{redacted}`.
-- [ ] 3.7 Limiters: one token's spent bucket gives 429 while another token from the same address is redirected; an address's spent miss bucket gives 429 with no database query; each 429 carries `Retry-After`, `Cache-Control: no-store` and `{"error":"too many requests"}`. Set refills negligible, as the playback route's limiter test does.
+- [ ] 3.7 Limiters: one token's spent bucket gives 429 while another token from the same address is redirected; an address's spent miss bucket gives 429 with no database query; each 429 carries `Retry-After: 1`, `Cache-Control: no-store` and `{"error":"too many requests"}`; a storm of well-formed unknown tokens creates no token buckets, asserted on the token limiter's bucket count. Set refills negligible, as the playback route's limiter test does.
 
 ## 4. Logging
 
@@ -37,11 +38,11 @@
 
 ## 6. Contract documents
 
-- [ ] 6.1 `docs/mpd/README.md`: the stable URL and its checks; `videoUrl` and `expiresAt`'s new meaning; that poster and captions links expire after five minutes, before `expiresAt`; that a new token is minted on every call; the token life; the rollout order (caller first); the limits; and what a leaked token gives. Add the route to the public access inventory.
+- [ ] 6.1 `docs/mpd/README.md`: the stable URL and its checks; `videoUrl` and `expiresAt`'s new meaning; that poster and captions links expire after five minutes, before `expiresAt`; that a new token is minted on every call; the token life; the rollout order (caller first); the limits, the per-token one provisional; what a player sees after a 404 or a 429 mid-play (a failed range request, the two indistinguishable); and what a leaked token gives. Add the route to the public access inventory.
 - [ ] 6.2 `docs/mpd/contracts.json`: describe `videoUrl` as the stable URL and `expiresAt` as the token's expiry; change the example to a stable URL on a synthetic SendRec host and an expiry beyond five minutes.
 
 ## 7. Close out
 
 - [ ] 7.1 The service's owner agrees to the proposal and answers its open questions.
 - [ ] 7.2 The caller accepts an expiry up to the token's cap and lists SendRec's own origin for the video before this is deployed.
-- [ ] 7.3 After merge and promotion, play a synthetic staging recording through the stable URL past five minutes, seek into unbuffered video, unpublish it and check the next request is refused.
+- [ ] 7.3 After merge and promotion, play a synthetic staging recording through the stable URL past five minutes, seek into unbuffered video, unpublish it and check the next request is refused. Also: a range request that goes straight to a dead object link and recovers through the stable URL, read from the service's own log lines (stable-route hits after a gap longer than five minutes); and a token that expires while the video is paused, then play.
