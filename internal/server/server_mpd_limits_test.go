@@ -109,10 +109,12 @@ func TestMPDPreviewRejectsOversizedRedeemBeforeDatabase(t *testing.T) {
 }
 
 // The playback route has a bucket of its own, of 40, counted only after
-// authentication. The refill is set too slow to add a token during the test, so
-// the 41st request is refused however long the test takes.
+// authentication. Both refills are set too slow to add a token during the test,
+// so the 41st playback request and the 11th video request are refused however
+// long the test takes.
 func TestMPDPlaybackRouteHasItsOwnRateLimit(t *testing.T) {
 	defer server.SetMPDPlaybackRefill(1e-9)()
+	defer server.SetVideoRefill(1e-9)()
 	token := strings.Repeat("s", 32)
 	sum := sha256.Sum256([]byte(token))
 	db, err := pgxmock.NewPool()
@@ -122,7 +124,7 @@ func TestMPDPlaybackRouteHasItsOwnRateLimit(t *testing.T) {
 	defer db.Close()
 	srv := server.New(server.Config{DB: db, Storage: &mockStorage{}, JWTSecret: "synthetic", BaseURL: "https://sendrec.example.test",
 		MPDService: video.MPDServiceConfig{Enabled: true, TokenHashes: []string{hex.EncodeToString(sum[:])}}})
-	send := func(addr, method, path, credential string) int {
+	answer := func(addr, method, path, credential string) *httptest.ResponseRecorder {
 		// An empty body is refused before any lookup, so only the limiter is exercised.
 		r := httptest.NewRequest(method, path, nil)
 		r.RemoteAddr = addr
@@ -131,8 +133,9 @@ func TestMPDPlaybackRouteHasItsOwnRateLimit(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, r)
-		return w.Code
+		return w
 	}
+	send := func(addr, method, path, credential string) int { return answer(addr, method, path, credential).Code }
 	const playback = "/api/integrations/mpd/videos/11111111-1111-4111-8111-111111111111/playback"
 	const videos = "/api/videos/11111111-1111-4111-8111-111111111111/mpd"
 	exhaust := func(addr string) {
@@ -142,8 +145,10 @@ func TestMPDPlaybackRouteHasItsOwnRateLimit(t *testing.T) {
 				t.Fatalf("playback request %d: %d", i+1, code)
 			}
 		}
-		if code := send(addr, http.MethodPost, playback, token); code != 429 {
-			t.Fatalf("playback request 41: %d", code)
+		w := answer(addr, http.MethodPost, playback, token)
+		if w.Code != 429 || w.Header().Get("Retry-After") == "" || w.Header().Get("Cache-Control") != "no-store" ||
+			w.Body.String() != `{"error":"too many requests"}` {
+			t.Fatalf("playback request 41: %d %q %v", w.Code, w.Body.String(), w.Header())
 		}
 	}
 

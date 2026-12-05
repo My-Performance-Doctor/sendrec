@@ -118,6 +118,16 @@ func TestLoggedPathRedactsPublicShareTokens(t *testing.T) {
 		{"/watch/playlist/synthetic-token", "/watch/playlist/{redacted}"},
 		{"/api/videos/synthetic-token/oembed", "/api/videos/{redacted}/oembed"},
 		{"/api/ready", "/api/ready"},
+		{"/api/mpd/playback/" + strings.Repeat("ab", 32), "/api/mpd/playback/{redacted}"},
+		{"/api/mpd/playback/anything/else", "/api/mpd/playback/{redacted}"},
+		{"/api/mpd/playback/", "/api/mpd/playback/"},
+		{"/api/integrations/mpd/videos/11111111-1111-4111-8111-11111111111A/playback", "/api/integrations/mpd/videos/11111111-1111-4111-8111-11111111111A/playback"},
+		{"/api/integrations/mpd/videos/11111111-1111-4111-8111-111111111111", "/api/integrations/mpd/videos/11111111-1111-4111-8111-111111111111"},
+		{"/api/integrations/mpd/videos/synthetic-token/playback", "/api/integrations/mpd/videos/{invalid}/playback"},
+		{"/api/integrations/mpd/videos/synthetic-token/patient-summary", "/api/integrations/mpd/videos/{invalid}/patient-summary"},
+		{"/api/integrations/mpd/videos/synthetic-token/synthetic-other", "/api/integrations/mpd/videos/{invalid}"},
+		{"/api/integrations/mpd/videos/synthetic-token", "/api/integrations/mpd/videos/{invalid}"},
+		{"/api/integrations/mpd/videos/11111111111141118111111111111111", "/api/integrations/mpd/videos/{invalid}"},
 	} {
 		if got := loggedPath(c.path); got != c.want {
 			t.Errorf("loggedPath(%q) = %q, want %q", c.path, got, c.want)

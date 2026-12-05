@@ -96,29 +96,35 @@ func TestMPDPlaybackMediaSignsPublishedMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{"videoId": id, "mediaVersion": 1.0, "contentType": "video/mp4", "durationSeconds": 42.0,
-		"videoUrl": "https://storage.test/synthetic.mp4", "posterUrl": "https://storage.test/synthetic.jpg",
-		"transcriptUrl": "https://storage.test/synthetic.vtt"}
+		"posterUrl": "https://storage.test/synthetic.jpg", "transcriptUrl": "https://storage.test/synthetic.vtt"}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("%s = %v, want %v", k, got[k], v)
 		}
 	}
+	// videoUrl is the stable URL on this host, and expiresAt its token's expiry:
+	// 15 minutes for a 42-second recording.
+	token, ok := strings.CutPrefix(got["videoUrl"].(string), "https://sendrec.example.test/api/mpd/playback/")
+	if !ok || !validPlaybackToken(token) {
+		t.Fatalf("videoUrl %v", got["videoUrl"])
+	}
 	expires, err := time.Parse(time.RFC3339, got["expiresAt"].(string))
-	if err != nil || !strings.HasSuffix(got["expiresAt"].(string), "Z") || expires.After(before.Add(5*time.Minute)) || expires.Before(before.Add(4*time.Minute)) {
+	if err != nil || !strings.HasSuffix(got["expiresAt"].(string), "Z") || expires.After(before.Add(15*time.Minute)) || expires.Before(before.Add(14*time.Minute)) {
 		t.Fatalf("expiresAt %v (%v)", got["expiresAt"], err)
 	}
 	if len(got) != 8 {
 		t.Fatalf("unexpected fields: %v", got)
 	}
-	if d := playbackSigner(a).durations; len(d) != 3 || d[0] != 300*time.Second || d[1] != 300*time.Second || d[2] != 300*time.Second {
-		t.Fatalf("signed for %v, want 300s for each of the three links", d)
+	if d := playbackSigner(a).durations; len(d) != 2 || d[0] != 300*time.Second || d[1] != 300*time.Second {
+		t.Fatalf("signed for %v, want 300s for the poster and the captions", d)
 	}
 	var sessions, views int
 	if err := db.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM mpd_playback_sessions),(SELECT count(*) FROM video_views)`).Scan(&sessions, &views); err != nil || sessions+views != 0 {
 		t.Fatalf("opened %d sessions and %d views (%v)", sessions, views, err)
 	}
-	if strings.Contains(logs.String(), "storage.test") || !strings.Contains(logs.String(), "video_id="+id) {
-		t.Fatalf("log must name the video and no link: %s", logs.String())
+	if strings.Contains(logs.String(), "storage.test") || strings.Contains(logs.String(), token) ||
+		strings.Contains(logs.String(), mpdStablePlaybackPath) || !strings.Contains(logs.String(), "video_id="+id) {
+		t.Fatalf("log must name the video and hold no link, token or stable URL: %s", logs.String())
 	}
 }
 
@@ -392,16 +398,20 @@ func TestMPDPlaybackMediaTellsAFailedLookupFromAMiss(t *testing.T) {
 	}
 }
 
-// A signing failure gives no links at all, not the ones signed before it.
+// A signing failure gives no links at all, not the ones signed before it, and
+// mints no token.
 func TestMPDPlaybackMediaSigningFailureGivesNoLinks(t *testing.T) {
-	a, id, _ := seedPlayableRecording(t)
-	playbackSigner(a).failKey = "synthetic.jpg"
+	a, id, _, db := seedPlayable(t)
+	playbackSigner(a).failKey = "synthetic.vtt"
 	w := playbackRequest(a, id, `{"mediaVersion":1}`)
 	if w.Code != 503 || strings.TrimSpace(w.Body.String()) != `{"error":"media unavailable"}` {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	if len(playbackSigner(a).durations) != 2 {
-		t.Fatalf("signer called %d times, want the video then the failing poster", len(playbackSigner(a).durations))
+		t.Fatalf("signer called %d times, want the poster then the failing captions", len(playbackSigner(a).durations))
+	}
+	if n := playbackTokenRows(t, db); n != 0 {
+		t.Fatalf("a failed request wrote %d token rows", n)
 	}
 }
 
