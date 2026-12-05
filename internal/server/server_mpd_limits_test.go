@@ -1,6 +1,8 @@
 package server_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/pashagolub/pgxmock/v5"
+	"github.com/sendrec/sendrec/internal/server"
 	"github.com/sendrec/sendrec/internal/video"
 )
 
@@ -101,6 +104,38 @@ func TestMPDPreviewRejectsOversizedRedeemBeforeDatabase(t *testing.T) {
 		t.Fatalf("oversized body %d %s", w.Code, w.Body.String())
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The playback route shares the /api/videos limit: 2 requests a second, bursts of 10, per client.
+func TestMPDPlaybackRouteIsRateLimited(t *testing.T) {
+	token := strings.Repeat("s", 32)
+	sum := sha256.Sum256([]byte(token))
+	db, err := pgxmock.NewPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv := server.New(server.Config{DB: db, Storage: &mockStorage{}, JWTSecret: "synthetic", BaseURL: "https://sendrec.example.test",
+		MPDService: video.MPDServiceConfig{Enabled: true, TokenHashes: []string{hex.EncodeToString(sum[:])}}})
+	post := func() *httptest.ResponseRecorder {
+		// An empty body is refused before any lookup, so only the limiter is exercised.
+		r := httptest.NewRequest(http.MethodPost, "/api/integrations/mpd/videos/11111111-1111-4111-8111-111111111111/playback", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		return w
+	}
+	for i := 0; i < 10; i++ {
+		if w := post(); w.Code != 400 {
+			t.Fatalf("request %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	if w := post(); w.Code != 429 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("limited request %d %s", w.Code, w.Body.String())
+	}
+	if err := db.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
 	}
 }

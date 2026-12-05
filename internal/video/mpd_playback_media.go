@@ -2,12 +2,15 @@ package video
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/sendrec/sendrec/internal/httputil"
 )
 
@@ -26,35 +29,50 @@ type MPDPlaybackMedia struct {
 	TranscriptURL   *string   `json:"transcriptUrl"`
 }
 
+// mpdPlaybackInvalidID is logged in place of a path value that is not a UUID,
+// which could be anything the caller sent, a share token included.
+const mpdPlaybackInvalidID = "invalid"
+
 // PlaybackMedia signs short-lived links to a recording's media for mpd-api, which
 // plays it to signed-in patients. It hands out only what the patient link would
 // show: the media version the caller holds, ready, normalized MP4, published and
 // open. It opens no playback session and records no view. Signed links are never
 // logged.
 func (a *MPDAdapter) PlaybackMedia(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "videoId")
+	var parsed pgtype.UUID
+	id := mpdPlaybackInvalidID
+	if parsed.Scan(chi.URLParam(r, "videoId")) == nil && parsed.Valid {
+		id = parsed.String()
+	}
 	var request struct {
 		MediaVersion int `json:"mediaVersion"`
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&request) != nil || request.MediaVersion < 1 || dec.Decode(new(any)) != io.EOF {
-		httputil.WriteError(w, 400, "invalid playback request")
-		return
-	}
-	outcome := func(status int, message string) {
-		slog.Info("mpd playback media", "video_id", id, "media_version", request.MediaVersion, "status", status, "outcome", message)
+	// log names the outcome; status and message are what the caller sees.
+	respond := func(status int, log, message string) {
+		slog.Info("mpd playback media", "video_id", id, "media_version", request.MediaVersion, "status", status, "outcome", log)
 		if status != 200 {
 			httputil.WriteError(w, status, message)
 		}
 	}
+	outcome := func(status int, message string) { respond(status, message, message) }
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&request) != nil || request.MediaVersion < 1 || dec.Decode(new(any)) != io.EOF {
+		request.MediaVersion = 0
+		outcome(400, "invalid playback request")
+		return
+	}
+	if id == mpdPlaybackInvalidID {
+		outcome(404, "recording unavailable")
+		return
+	}
 	var media, duration int
 	var deleted, expires *time.Time
-	var ready, mp4, published, protected, currentLegacy bool
+	var ready, mp4, published, protected, emailGate, currentLegacy bool
 	var mode, file string
 	var thumbnail, transcript *string
 	err := a.h.db.QueryRow(r.Context(), `SELECT s.media_version,s.deleted_at,v.status='ready',
- v.ios_normalized AND v.content_type='video/mp4',s.published,v.share_password IS NOT NULL,v.share_expires_at,
+ v.ios_normalized AND v.content_type='video/mp4',s.published,v.share_password IS NOT NULL,v.email_gate_enabled,v.share_expires_at,
  s.access_mode,CASE WHEN s.access_mode='legacy_link_only'
  THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=s.video_id) ELSE false END,
  v.file_key,NULLIF(v.thumbnail_key,''),NULLIF(v.transcript_key,''),v.duration
@@ -62,10 +80,14 @@ func (a *MPDAdapter) PlaybackMedia(w http.ResponseWriter, r *http.Request) {
  WHERE s.video_id=$1 AND s.tenant_id=$2 AND v.organization_id=$3
  AND EXISTS(SELECT 1 FROM mpd_managed_workspaces w WHERE w.organization_id=$3 AND w.tenant_id=s.tenant_id)`,
 		id, a.cfg.TenantID, a.cfg.WorkspaceID).
-		Scan(&media, &deleted, &ready, &mp4, &published, &protected, &expires, &mode, &currentLegacy, &file, &thumbnail, &transcript, &duration)
+		Scan(&media, &deleted, &ready, &mp4, &published, &protected, &emailGate, &expires, &mode, &currentLegacy, &file, &thumbnail, &transcript, &duration)
 	switch {
-	case err != nil || deleted != nil:
+	case errors.Is(err, pgx.ErrNoRows) || err == nil && deleted != nil:
 		outcome(404, "recording unavailable")
+		return
+	case err != nil:
+		// An operational failure is not a missing recording: the caller may retry.
+		respond(503, "lookup failed", "media unavailable")
 		return
 	case !ready:
 		outcome(409, "recording not ready")
@@ -86,8 +108,9 @@ func (a *MPDAdapter) PlaybackMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The patient link is closed too when a password-required recording lost its
-	// password, or a legacy link is no longer current.
-	if managedLinkBlocked(mode, protected, currentLegacy) {
+	// password or a legacy link is no longer current. The email gate asks the
+	// viewer for an address before playing, which this request cannot give.
+	if managedLinkBlocked(mode, protected, currentLegacy) || emailGate {
 		outcome(409, "recording link closed")
 		return
 	}
