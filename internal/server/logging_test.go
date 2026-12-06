@@ -121,6 +121,7 @@ func TestLoggedPathRedactsPublicShareTokens(t *testing.T) {
 		{"/api/mpd/playback/" + strings.Repeat("ab", 32), "/api/mpd/playback/{redacted}"},
 		{"/api/mpd/playback/anything/else", "/api/mpd/playback/{redacted}"},
 		{"/api/mpd/playback/", "/api/mpd/playback/"},
+		{mpdPostersPath, mpdPostersPath},
 		{"/api/integrations/mpd/videos/11111111-1111-4111-8111-11111111111A/playback", "/api/integrations/mpd/videos/11111111-1111-4111-8111-11111111111A/playback"},
 		{"/api/integrations/mpd/videos/11111111-1111-4111-8111-111111111111", "/api/integrations/mpd/videos/11111111-1111-4111-8111-111111111111"},
 		{"/api/integrations/mpd/videos/synthetic-token/playback", "/api/integrations/mpd/videos/{invalid}/playback"},

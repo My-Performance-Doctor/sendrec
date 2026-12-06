@@ -56,7 +56,7 @@ func isHexDigit(c byte) bool {
 	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
-// mpdPlayable is what both playback routes read of a recording, in one row.
+// mpdPlayable is what the MPD media routes read of a recording, in one row.
 type mpdPlayable struct {
 	media, duration                                            int
 	deleted, expires                                           *time.Time
@@ -65,8 +65,8 @@ type mpdPlayable struct {
 	thumbnail, transcript                                      *string
 }
 
-// mpdPlayableColumns and mpdPlayableScope make the one lookup both playback
-// routes run; the stable route joins it to its token row. $2 and $3 are the
+// mpdPlayableColumns and mpdPlayableScope are shared by the media lookups.
+// The stable route joins them to its token row. $2 and $3 are the
 // configured tenant and workspace.
 const mpdPlayableColumns = `s.media_version,s.deleted_at,v.status='ready',
  v.ios_normalized AND v.content_type='video/mp4',s.published,v.share_password IS NOT NULL,v.email_gate_enabled,v.share_expires_at,
@@ -82,7 +82,7 @@ func (p *mpdPlayable) dest() []any {
 		&p.mode, &p.currentLegacy, &p.file, &p.thumbnail, &p.transcript, &p.duration}
 }
 
-// refusal is the one gate both playback routes apply: why the patient link would
+// refusal is the shared media gate: why the patient link would
 // not play this recording at mediaVersion, as the playback route's status and
 // message, or 0 when it would.
 func (p *mpdPlayable) refusal(mediaVersion int, now time.Time) (int, string) {
