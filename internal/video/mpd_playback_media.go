@@ -1,6 +1,7 @@
 package video
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +18,10 @@ import (
 // mpdPlaybackExpiry is the same five-minute cap boundedMPDStorage puts on every
 // managed object link: the poster, the captions and every stable URL redirect.
 const mpdPlaybackExpiry = 5 * time.Minute
+
+func (a *MPDAdapter) signPoster(ctx context.Context, key string) (string, error) {
+	return a.h.storage.GenerateDownloadURLNoStore(ctx, key, mpdPlaybackExpiry)
+}
 
 type MPDPlaybackMedia struct {
 	VideoID         string    `json:"videoId"`
@@ -165,16 +170,13 @@ func (a *MPDAdapter) PlaybackMedia(w http.ResponseWriter, r *http.Request) {
 	if p.duration > 0 {
 		body.DurationSeconds = &p.duration
 	}
-	sign := func(key string) (string, error) {
-		return a.h.storage.GenerateDownloadURL(r.Context(), key, mpdPlaybackExpiry)
-	}
 	if p.thumbnail != nil {
 		body.PosterURL = new(string)
-		*body.PosterURL, err = sign(*p.thumbnail)
+		*body.PosterURL, err = a.signPoster(r.Context(), *p.thumbnail)
 	}
 	if err == nil && p.transcript != nil {
 		body.TranscriptURL = new(string)
-		*body.TranscriptURL, err = sign(*p.transcript)
+		*body.TranscriptURL, err = a.h.storage.GenerateDownloadURL(r.Context(), *p.transcript, mpdPlaybackExpiry)
 	}
 	if err != nil {
 		outcome(503, "media unavailable")

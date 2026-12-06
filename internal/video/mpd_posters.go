@@ -97,7 +97,7 @@ func (a *MPDAdapter) Posters(w http.ResponseWriter, r *http.Request) {
 		if status, _ := c.refusal(versions[c.id], now); status != 0 || c.thumbnail == nil {
 			continue
 		}
-		url, err := a.h.storage.GenerateDownloadURL(ctx, *c.thumbnail, mpdPlaybackExpiry)
+		url, err := a.signPoster(ctx, *c.thumbnail)
 		if err != nil {
 			respond(503, "media unavailable")
 			return

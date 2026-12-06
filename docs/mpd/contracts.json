@@ -343,7 +343,11 @@
             "properties": {
               "videoId": { "type": "string", "format": "uuid" },
               "mediaVersion": { "type": "integer", "minimum": 1 },
-              "posterUrl": { "type": "string", "format": "uri" },
+              "posterUrl": {
+                "type": "string",
+                "format": "uri",
+                "description": "A five-minute thumbnail link signed to return Cache-Control: private, no-store."
+              },
               "expiresAt": { "type": "string", "format": "date-time" },
               "durationSeconds": { "type": ["integer", "null"], "minimum": 1 }
             }
@@ -408,6 +412,7 @@
           "title": "Durationseconds"
         },
         "posterUrl": {
+          "description": "A five-minute thumbnail link signed to return Cache-Control: private, no-store.",
           "anyOf": [
             {
               "type": "string"

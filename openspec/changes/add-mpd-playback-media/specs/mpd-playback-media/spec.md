@@ -11,6 +11,10 @@ SendRec SHALL answer the MPD service credential's playback request for a recordi
 - **WHEN** the recording has no thumbnail, no captions file or no stored length
 - **THEN** the matching field is null
 
+#### Scenario: The app fetches an issued poster
+- **WHEN** the app fetches a poster from the playback answer or the poster batch
+- **THEN** the signed link requests `Cache-Control: private, no-store` from storage
+
 ### Requirement: Playback links follow the patient link
 SendRec SHALL refuse the playback request, without any link, when the recording is not the workspace's, is deleted, is not ready, is not at the media version sent, is not a normalized MP4, is unpublished, has expired, has the email gate on or its link is otherwise closed. It SHALL check the recording's scope before any other condition of the recording.
 

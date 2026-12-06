@@ -18,6 +18,7 @@ import (
 type ObjectStorage interface {
 	GenerateUploadURL(ctx context.Context, key string, contentType string, contentLength int64, expiry time.Duration) (string, error)
 	GenerateDownloadURL(ctx context.Context, key string, expiry time.Duration) (string, error)
+	GenerateDownloadURLNoStore(ctx context.Context, key string, expiry time.Duration) (string, error)
 	GenerateDownloadURLWithDisposition(ctx context.Context, key string, filename string, expiry time.Duration) (string, error)
 	DeleteObject(ctx context.Context, key string) error
 	HeadObject(ctx context.Context, key string) (int64, string, error)

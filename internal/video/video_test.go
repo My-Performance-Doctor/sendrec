@@ -63,6 +63,10 @@ func (m *mockStorage) GenerateDownloadURL(_ context.Context, _ string, _ time.Du
 	return m.downloadURL, m.downloadErr
 }
 
+func (m *mockStorage) GenerateDownloadURLNoStore(ctx context.Context, key string, expiry time.Duration) (string, error) {
+	return m.GenerateDownloadURL(ctx, key, expiry)
+}
+
 func (m *mockStorage) GenerateDownloadURLWithDisposition(_ context.Context, _ string, _ string, _ time.Duration) (string, error) {
 	if m.downloadDispositionURL != "" || m.downloadDispositionErr != nil {
 		return m.downloadDispositionURL, m.downloadDispositionErr

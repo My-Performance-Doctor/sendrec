@@ -90,6 +90,8 @@ The `200` response carries `Cache-Control: no-store` and `{"posters":[{"videoId"
 
 Malformed requests get `400 invalid poster request`. Authentication and limits answer as for playback. A failed lookup or signing call gets `503 media unavailable`.
 
+Both service routes sign their poster links with S3's `response-cache-control` override. The image response carries `Cache-Control: private, no-store`. The captions and video object links use their existing signing rules.
+
 ### Stable playback URL
 
 `videoUrl` is `{BASE_URL}/api/mpd/playback/{playbackToken}`. The token is 64 lowercase hex characters, shown once; SendRec stores only its SHA-256 digest, in `mpd_playback_tokens` (migration 000087), with the video, media version, tenant, workspace and expiry. Its life is twice the recording's length plus five minutes, at least 15 minutes and at most an hour, and 15 minutes when the length is unknown. The identity cleanup sweep deletes expired rows.
