@@ -341,7 +341,7 @@
             "additionalProperties": false,
             "required": ["videoId", "mediaVersion", "posterUrl", "expiresAt", "durationSeconds"],
             "properties": {
-              "videoId": { "type": "string", "format": "uuid" },
+              "videoId": { "type": "string", "format": "uuid", "description": "Uppercase UUIDs are accepted and returned in lowercase." },
               "mediaVersion": { "type": "integer", "minimum": 1 },
               "posterUrl": {
                 "type": "string",
