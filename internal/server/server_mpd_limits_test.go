@@ -108,7 +108,7 @@ func TestMPDPreviewRejectsOversizedRedeemBeforeDatabase(t *testing.T) {
 	}
 }
 
-// The playback route has a bucket of its own, of 40, counted only after
+// The playback and poster routes share a bucket of 40, counted only after
 // authentication. Both refills are set too slow to add a token during the test,
 // so the 41st playback request and the 11th video request are refused however
 // long the test takes.
@@ -137,15 +137,19 @@ func TestMPDPlaybackRouteHasItsOwnRateLimit(t *testing.T) {
 	}
 	send := func(addr, method, path, credential string) int { return answer(addr, method, path, credential).Code }
 	const playback = "/api/integrations/mpd/videos/11111111-1111-4111-8111-111111111111/playback"
+	const posters = "/api/integrations/mpd/videos/posters"
 	const videos = "/api/videos/11111111-1111-4111-8111-111111111111/mpd"
 	exhaust := func(addr string) {
 		t.Helper()
-		for i := 0; i < 40; i++ {
+		if code := send(addr, http.MethodPost, posters, token); code != 400 {
+			t.Fatalf("first poster request: %d", code)
+		}
+		for i := 0; i < 39; i++ {
 			if code := send(addr, http.MethodPost, playback, token); code != 400 {
 				t.Fatalf("playback request %d: %d", i+1, code)
 			}
 		}
-		w := answer(addr, http.MethodPost, playback, token)
+		w := answer(addr, http.MethodPost, posters, token)
 		if w.Code != 429 || w.Header().Get("Retry-After") == "" || w.Header().Get("Cache-Control") != "no-store" ||
 			w.Body.String() != `{"error":"too many requests"}` {
 			t.Fatalf("playback request 41: %d %q %v", w.Code, w.Body.String(), w.Header())
@@ -164,6 +168,11 @@ func TestMPDPlaybackRouteHasItsOwnRateLimit(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		if code := send(first, http.MethodPost, playback, "wrong-"+token); code != 401 {
 			t.Fatalf("unauthenticated playback: %d", code)
+		}
+	}
+	for _, credential := range []string{"", "wrong-" + token} {
+		if code := send(first, http.MethodPost, posters, credential); code != 401 {
+			t.Fatalf("unauthenticated posters: %d", code)
 		}
 	}
 	exhaust(first)

@@ -30,13 +30,27 @@ type recordingSigner struct {
 }
 
 func (s *recordingSigner) GenerateDownloadURL(ctx context.Context, key string, expiry time.Duration) (string, error) {
+	if err := s.record(key, expiry); err != nil {
+		return "", err
+	}
+	return s.ObjectStorage.GenerateDownloadURL(ctx, key, expiry)
+}
+
+func (s *recordingSigner) GenerateDownloadURLNoStore(ctx context.Context, key string, expiry time.Duration) (string, error) {
+	if err := s.record(key, expiry); err != nil {
+		return "", err
+	}
+	return s.ObjectStorage.GenerateDownloadURLNoStore(ctx, key, expiry)
+}
+
+func (s *recordingSigner) record(key string, expiry time.Duration) error {
 	s.mu.Lock()
 	s.durations = append(s.durations, expiry)
 	s.mu.Unlock()
 	if key == s.failKey {
-		return "", errors.New("synthetic signing failure")
+		return errors.New("synthetic signing failure")
 	}
-	return s.ObjectStorage.GenerateDownloadURL(ctx, key, expiry)
+	return nil
 }
 
 func playbackSigner(a *MPDAdapter) *recordingSigner {

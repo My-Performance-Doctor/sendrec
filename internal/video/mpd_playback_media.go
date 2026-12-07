@@ -1,6 +1,7 @@
 package video
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +18,10 @@ import (
 // mpdPlaybackExpiry is the same five-minute cap boundedMPDStorage puts on every
 // managed object link: the poster, the captions and every stable URL redirect.
 const mpdPlaybackExpiry = 5 * time.Minute
+
+func (a *MPDAdapter) signPoster(ctx context.Context, key string) (string, error) {
+	return a.h.storage.GenerateDownloadURLNoStore(ctx, key, mpdPlaybackExpiry)
+}
 
 type MPDPlaybackMedia struct {
 	VideoID         string    `json:"videoId"`
@@ -56,7 +61,7 @@ func isHexDigit(c byte) bool {
 	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
-// mpdPlayable is what both playback routes read of a recording, in one row.
+// mpdPlayable is what the MPD media routes read of a recording, in one row.
 type mpdPlayable struct {
 	media, duration                                            int
 	deleted, expires                                           *time.Time
@@ -65,8 +70,8 @@ type mpdPlayable struct {
 	thumbnail, transcript                                      *string
 }
 
-// mpdPlayableColumns and mpdPlayableScope make the one lookup both playback
-// routes run; the stable route joins it to its token row. $2 and $3 are the
+// mpdPlayableColumns and mpdPlayableScope are shared by the media lookups.
+// The stable route joins them to its token row. $2 and $3 are the
 // configured tenant and workspace.
 const mpdPlayableColumns = `s.media_version,s.deleted_at,v.status='ready',
  v.ios_normalized AND v.content_type='video/mp4',s.published,v.share_password IS NOT NULL,v.email_gate_enabled,v.share_expires_at,
@@ -82,7 +87,7 @@ func (p *mpdPlayable) dest() []any {
 		&p.mode, &p.currentLegacy, &p.file, &p.thumbnail, &p.transcript, &p.duration}
 }
 
-// refusal is the one gate both playback routes apply: why the patient link would
+// refusal is the shared media gate: why the patient link would
 // not play this recording at mediaVersion, as the playback route's status and
 // message, or 0 when it would.
 func (p *mpdPlayable) refusal(mediaVersion int, now time.Time) (int, string) {
@@ -165,16 +170,13 @@ func (a *MPDAdapter) PlaybackMedia(w http.ResponseWriter, r *http.Request) {
 	if p.duration > 0 {
 		body.DurationSeconds = &p.duration
 	}
-	sign := func(key string) (string, error) {
-		return a.h.storage.GenerateDownloadURL(r.Context(), key, mpdPlaybackExpiry)
-	}
 	if p.thumbnail != nil {
 		body.PosterURL = new(string)
-		*body.PosterURL, err = sign(*p.thumbnail)
+		*body.PosterURL, err = a.signPoster(r.Context(), *p.thumbnail)
 	}
 	if err == nil && p.transcript != nil {
 		body.TranscriptURL = new(string)
-		*body.TranscriptURL, err = sign(*p.transcript)
+		*body.TranscriptURL, err = a.h.storage.GenerateDownloadURL(r.Context(), *p.transcript, mpdPlaybackExpiry)
 	}
 	if err != nil {
 		outcome(503, "media unavailable")

@@ -186,6 +186,13 @@ func (s boundedMPDStorage) GenerateDownloadURL(ctx context.Context, key string, 
 	}
 	return s.ObjectStorage.GenerateDownloadURL(ctx, key, expiry)
 }
+func (s boundedMPDStorage) GenerateDownloadURLNoStore(ctx context.Context, key string, expiry time.Duration) (string, error) {
+	expiry, err := s.downloadExpiry(ctx, key, expiry)
+	if err != nil {
+		return "", err
+	}
+	return s.ObjectStorage.GenerateDownloadURLNoStore(ctx, key, expiry)
+}
 func (s boundedMPDStorage) GenerateDownloadURLWithDisposition(ctx context.Context, key, filename string, expiry time.Duration) (string, error) {
 	expiry, err := s.downloadExpiry(ctx, key, expiry)
 	if err != nil {

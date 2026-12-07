@@ -13,6 +13,8 @@ import (
 // a video opens and once more every few minutes for each viewer still playing.
 var mpdPlaybackRate, mpdPlaybackBurst = 10.0, 40
 
+const mpdPostersPath = "/api/integrations/mpd/videos/posters"
+
 // The stable playback URL's limits. It sees every range request a player makes.
 // The bucket per token keeps one viewer scrubbing from starving the others; its
 // size is provisional until the app team has measured an aggressive scrub. The
@@ -45,10 +47,11 @@ func (s *Server) registerMPDMediaRoutes(cfg Config) {
 		r.Put("/publication", adapter.Publication)
 		r.Put("/patient-summary", adapter.PatientSummary)
 		r.Post("/retry", adapter.Retry)
-		// Signing links is the one service route limited, in a bucket of its own
-		// and after authentication, so other traffic cannot use up its budget.
+		// Media signing shares a bucket after authentication.
 		r.With(playbackLimiter.Middleware).Post("/playback", adapter.PlaybackMedia)
 	})
+	s.router.With(adapter.Authenticate, playbackLimiter.Middleware).
+		Post(mpdPostersPath, adapter.Posters)
 	// The stable playback URL the playback route hands out. Its token is its only
 	// credential; the handler checks the service switch, its limits and every gate.
 	stable := adapter.StablePlayback(ratelimit.NewLimiter(mpdStableTokenRate, mpdStableTokenBurst),

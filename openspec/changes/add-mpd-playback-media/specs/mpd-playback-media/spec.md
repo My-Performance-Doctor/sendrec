@@ -11,6 +11,10 @@ SendRec SHALL answer the MPD service credential's playback request for a recordi
 - **WHEN** the recording has no thumbnail, no captions file or no stored length
 - **THEN** the matching field is null
 
+#### Scenario: The app fetches an issued poster
+- **WHEN** the app fetches a poster from the playback answer or the poster batch
+- **THEN** the signed link requests `Cache-Control: private, no-store` from storage
+
 ### Requirement: Playback links follow the patient link
 SendRec SHALL refuse the playback request, without any link, when the recording is not the workspace's, is deleted, is not ready, is not at the media version sent, is not a normalized MP4, is unpublished, has expired, has the email gate on or its link is otherwise closed. It SHALL check the recording's scope before any other condition of the recording.
 
@@ -36,6 +40,21 @@ SendRec SHALL answer 503 `media unavailable`, with no link, when it cannot read 
 #### Scenario: One link cannot be signed
 - **WHEN** signing the video succeeds but signing the poster or captions fails
 - **THEN** SendRec answers 503 and returns none of the links
+
+### Requirement: A batch read gives the service credential only posters
+SendRec SHALL accept 1 to 50 video IDs with their expected media versions at `POST /api/integrations/mpd/videos/posters` under the playback credential and rate limit. The response SHALL carry `Cache-Control: no-store`. The route SHALL reuse the playback scope, link checks and five-minute thumbnail signer. It SHALL write no database rows or return video links, caption links or playback tokens.
+
+#### Scenario: A mixed batch
+- **WHEN** mpd-api asks for a batch containing eligible recordings, duplicate IDs, unavailable recordings or recordings without thumbnails
+- **THEN** SendRec returns one poster for each eligible recording with a thumbnail and omits the others without a reason
+
+#### Scenario: A stale media version
+- **WHEN** the version the caller sent differs from the recording's current media version
+- **THEN** SendRec omits the recording and signs no thumbnail for it
+
+#### Scenario: A batch above the limit
+- **WHEN** the request contains more than 50 entries
+- **THEN** SendRec answers 400 before looking up recordings, even when entries repeat
 
 ### Requirement: Signed links stay out of the logs
 SendRec SHALL log each playback request that reaches the handler, after authentication and the rate limit, with its validated video ID, media version and outcome, refused bodies included, and SHALL NOT log a signed link, the stable playback URL or its token, the request body or a path value that is not a UUID.

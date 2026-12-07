@@ -122,9 +122,19 @@ func (s *Storage) generateUploadURL(ctx context.Context, key string, contentType
 }
 
 func (s *Storage) GenerateDownloadURL(ctx context.Context, key string, expiry time.Duration) (string, error) {
+	return s.generateDownloadURL(ctx, key, expiry, nil)
+}
+
+// GenerateDownloadURLNoStore signs a Cache-Control override for the response.
+func (s *Storage) GenerateDownloadURLNoStore(ctx context.Context, key string, expiry time.Duration) (string, error) {
+	return s.generateDownloadURL(ctx, key, expiry, aws.String("private, no-store"))
+}
+
+func (s *Storage) generateDownloadURL(ctx context.Context, key string, expiry time.Duration, cacheControl *string) (string, error) {
 	req, err := s.presigner.PresignGetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(s.bucket),
-		Key:    aws.String(key),
+		Bucket:               aws.String(s.bucket),
+		Key:                  aws.String(key),
+		ResponseCacheControl: cacheControl,
 	}, s3.WithPresignExpires(expiry))
 	if err != nil {
 		return "", fmt.Errorf("presign download: %w", err)

@@ -38,6 +38,10 @@ func (m *mockStorage) GenerateDownloadURL(ctx context.Context, key string, expir
 	return "https://example.com/download", nil
 }
 
+func (m *mockStorage) GenerateDownloadURLNoStore(ctx context.Context, key string, expiry time.Duration) (string, error) {
+	return m.GenerateDownloadURL(ctx, key, expiry)
+}
+
 func (m *mockStorage) GenerateDownloadURLWithDisposition(ctx context.Context, key string, filename string, expiry time.Duration) (string, error) {
 	return "https://example.com/download?disposition=attachment", nil
 }

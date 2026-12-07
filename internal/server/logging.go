@@ -79,7 +79,7 @@ func loggedPath(path string) string {
 	}
 	// The service routes' ID is logged only in its canonical form: anything else
 	// could be whatever the caller sent, a share token included.
-	if rest, ok := strings.CutPrefix(path, "/api/integrations/mpd/videos/"); ok {
+	if rest, ok := strings.CutPrefix(path, "/api/integrations/mpd/videos/"); ok && path != mpdPostersPath {
 		id, action, _ := strings.Cut(rest, "/")
 		if canonicalUUID.MatchString(id) {
 			return path
