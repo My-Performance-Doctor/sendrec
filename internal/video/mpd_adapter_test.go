@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -89,6 +90,13 @@ func TestMPDAdapterWorkFenceAndImmutableReceipt(t *testing.T) {
 	if want := a.h.baseURL + "/" + share; *metadata.WatchURL != want {
 		t.Fatalf("watchUrl %q, want the short link %q", *metadata.WatchURL, want)
 	}
+	if metadata.PublishedAt.Location() != time.UTC {
+		t.Errorf("publication time must use UTC, got %s", metadata.PublishedAt)
+	}
+	// Receipts from older servers can have a local offset. Keep the stored instant.
+	localTime := metadata.PublishedAt.In(time.FixedZone("AEDT", 11*60*60)).Format(time.RFC3339Nano)
+	mustExec(t, db, `UPDATE mpd_adapter_receipts SET response=jsonb_set(response,'{publishedAt}',to_jsonb($2::text))
+		WHERE video_id=$1 AND operation='publication' AND effect_key='publish'`, id, localTime)
 	w = adapterRequest(a, id, "publication", `{"mediaVersion":1,"published":true,"accessMode":"password_required"}`, "31", "publish")
 	if w.Code != 200 || strings.Contains(w.Body.String(), "accessMode") {
 		t.Fatalf("explicit default did not replay the ordinary receipt: %d %s", w.Code, w.Body.String())
@@ -126,12 +134,15 @@ func TestMPDAdapterWorkFenceAndImmutableReceipt(t *testing.T) {
 	if !replayed.Published || replayed.PublishedAt == nil || !replayed.PublishedAt.Equal(*metadata.PublishedAt) || replayed.MediaVersion != metadata.MediaVersion {
 		t.Fatal("replay changed the receipt's state", w.Body.String())
 	}
+	if replayed.PublishedAt.Location() != time.UTC {
+		t.Errorf("replayed publication time must use UTC, got %s", replayed.PublishedAt)
+	}
 	var stored string
 	if err := db.QueryRow(context.Background(), `SELECT s.published::text||' '||r.response::text FROM mpd_video_state s JOIN mpd_adapter_receipts r ON r.video_id=s.video_id AND r.operation='publication' AND r.effect_key='publish' WHERE s.video_id=$1`, id).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(stored, "false ") || !strings.Contains(stored, "https://sendrec.example.test/"+share) || strings.Contains(stored, "results.example.test") {
-		t.Fatal("hostname replay mutated the video or its receipt", stored)
+	if !strings.HasPrefix(stored, "false ") || !strings.Contains(stored, localTime) || !strings.Contains(stored, "https://sendrec.example.test/"+share) || strings.Contains(stored, "results.example.test") {
+		t.Fatal("replay mutated the video or its receipt", stored)
 	}
 	// A receipt names its own token. Once the video's token is replaced, its replay is
 	// refused like a stale worker, not given the replacement link, and the fence holds.

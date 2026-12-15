@@ -3,8 +3,8 @@
 MPD_API_CHECKOUT=/path/to/mpd-api/application SENDREC_TEST_PG_DSN=... \
 TEST_DATABASE_URL=postgres://... poetry run pytest /path/to/sendrec/scripts/tests/test_mpd_cross_service.py -v
 
-Go's real adapter and outbox exchange HTTP with mpd-api's real webhook/adapter.
-Only media bytes, transcript enrichment and outbound task delivery are faked.
+Install the Go toolchain from go.mod. Both services run on this machine.
+The test uses synthetic media and stubs enrichment, bookings and task delivery.
 """
 
 import importlib.util
@@ -17,7 +17,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 import requests
@@ -51,11 +51,15 @@ def test_actual_provider_and_consumer(db, monkeypatch, tmp_path):
     from config import settings
     from api.principal import Principal, PrincipalKind
     from api_client.permissions import ALL_PERMISSIONS
+    from video_report import follow_ups
     from video_report.sendrec import routes
     from video_report.sendrec.adapter import SendRecAdapter
     from video_report.sendrec.processing import process_recording
     from video_report.sendrec.repository import RecordingRepository
+    from video_report.sendrec.sending import send_report
 
+    monkeypatch.setattr(follow_ups, "bookings", lambda *_: [])
+    monkeypatch.setattr(follow_ups, "file_sent", Mock())
     monkeypatch.setattr(routes, "pooled_connection", db.connection)
     monkeypatch.setattr(settings, "sendrec_service_token", SecretStr("s" * 32))
     app = FastAPI()
@@ -84,52 +88,36 @@ def test_actual_provider_and_consumer(db, monkeypatch, tmp_path):
             self.end_headers()
             self.wfile.write(result.content)
 
+    # Keep the webhook and the Go server on the same loopback interface.
+    database_url = os.environ["TEST_DATABASE_URL"]
+    binary = tmp_path / "provider.test"
+    subprocess.run(
+        ["go", "test", "-c", "-o", str(binary), "./internal/video"],
+        cwd=REPO,
+        check=True,
+        timeout=300,
+    )
     receiver = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
     thread = threading.Thread(target=receiver.serve_forever, daemon=True)
     thread.start()
     output = tmp_path / "provider.json"
     log = tmp_path / "provider.log"
-    container_name = "sendrec-cross-service-" + uuid4().hex[:12]
-    command = [
-        "docker",
-        "run",
-        "--rm",
-        "--name",
-        container_name,
-        "--network",
-        "host",
-        "-v",
-        f"{REPO}:/src",
-        "-v",
-        f"{tmp_path}:/evidence",
-        "-w",
-        "/src",
-        "-v",
-        "sendrec-go-mod:/go/pkg/mod",
-        "-v",
-        "sendrec-go-cache:/root/.cache/go-build",
-    ]
     env = {
-        "TEST_DATABASE_URL": os.environ["TEST_DATABASE_URL"],
-        "SENDREC_CROSS_SERVICE_OUTPUT": "/evidence/provider.json",
+        "TZ": "Australia/Melbourne",
+        "TEST_DATABASE_URL": database_url,
+        "SENDREC_CROSS_SERVICE_OUTPUT": str(output),
         "SENDREC_CROSS_SERVICE_RECEIVER": f"http://127.0.0.1:{receiver.server_port}/events",
         "SENDREC_CROSS_SERVICE_TENANT": str(db.ids.tenant),
         "SENDREC_CROSS_SERVICE_STAFF": str(db.ids.owner),
     }
-    for key, value in env.items():
-        command += ["-e", f"{key}={value}"]
-    command += [
-        "golang:1.26.12-alpine",
-        "go",
-        "test",
-        "./internal/video",
-        "-run",
-        "^TestMPDCrossServiceHarness$",
-        "-count=1",
-        "-v",
-    ]
     stream = log.open("w")
-    process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT)
+    process = subprocess.Popen(
+        [str(binary), "-test.run=^TestMPDCrossServiceHarness$", "-test.v"],
+        cwd=REPO / "internal/video",
+        env=env,
+        stdout=stream,
+        stderr=subprocess.STDOUT,
+    )
     origin = None
 
     def control(operation):
@@ -162,11 +150,12 @@ def test_actual_provider_and_consumer(db, monkeypatch, tmp_path):
         assert work
         transcripts = Mock()
         transcripts.reformat_transcript.side_effect = lambda text: text
-        transcripts.process_text.side_effect = lambda text: {
+        transcripts.extract_summary_sections.return_value = []
+        transcripts.extract_follow_ups.return_value = []
+        transcripts.process_text.side_effect = lambda text, *, tasks: {
             "transcript": text,
             "topic": "Synthetic",
             "summary": "Synthetic",
-            "tasks": [{"task": "Synthetic task"}],
         }
         process_recording(
             work,
@@ -220,11 +209,35 @@ def test_actual_provider_and_consumer(db, monkeypatch, tmp_path):
         with db.connection() as conn:
             assert conn.execute("SELECT count(*) FROM video_report").fetchone()[0] == 1
             assert (
+                conn.execute("SELECT count(*) FROM patient_timeline").fetchone()[0] == 0
+            )
+            assert conn.execute(
+                "SELECT viewed_by_user,available,sent_at FROM video_report"
+            ).fetchone() == (False, True, None)
+        adapter = SendRecAdapter()
+        identity = (video, db.ids.owner, 1)
+        private = adapter.metadata(*identity)
+        assert private.password_protected and not private.published
+
+        report_id = row()["report_id"]
+
+        def send():
+            with db.connection() as conn:
+                return send_report(
+                    conn, db.ids.tenant, report_id, notify=False, actor_id=db.ids.owner
+                )
+
+        first = send()
+        retry = send()
+        assert first["sent_at"] and first["sent_at"] == retry["sent_at"]
+        assert adapter.metadata(*identity).published
+        with db.connection() as conn:
+            assert (
                 conn.execute("SELECT count(*) FROM patient_timeline").fetchone()[0] == 1
             )
             assert (
                 conn.execute("SELECT count(*) FROM video_provider_effect").fetchone()[0]
-                == 1
+                == 0
             )
             assert conn.execute(
                 "SELECT viewed_by_user,available FROM video_report"
@@ -271,20 +284,16 @@ def test_actual_provider_and_consumer(db, monkeypatch, tmp_path):
             )
         print("Cross-service evidence:", json.dumps(evidence, sort_keys=True))
     finally:
-        if origin:
-            control("stop")
         try:
-            process.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            subprocess.run(
-                ["docker", "rm", "-f", container_name],
-                check=False,
-                capture_output=True,
-                timeout=30,
-            )
-            process.wait(timeout=10)
-        stream.close()
-        receiver.shutdown()
-        receiver.server_close()
-        thread.join(timeout=5)
+            if origin:
+                control("stop")
+                process.wait(timeout=30)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+            stream.close()
+            receiver.shutdown()
+            receiver.server_close()
+            thread.join(timeout=5)
     assert process.returncode == 0, log.read_text()
