@@ -52,7 +52,9 @@ The local cross-service drill runs the actual Go producer/outbox/service adapter
 - Deletion removed playback URLs while retaining the clinical timeline.
 - Five actual SQL-produced event bodies validated unchanged through the consumer model.
 
-Reproduce with `scripts/tests/test_mpd_cross_service.py` and the synthetic producer harness in `internal/video/mpd_cross_service_test.go`. The test source documents its required sibling checkout and environment. Do not point either database setting or receiver at a live service.
+The 15 December 2026 check uses the current two-step flow. A claim prepares a private report with no timeline entry. An explicit send with notifications off publishes it. A retry keeps the original time and one timeline entry. The check also covers a lost webhook response, preview and anonymous playback, a transcript update and deletion. It uses synthetic data only.
+
+Run `scripts/tests/test_mpd_cross_service.py` with the Go toolchain from `go.mod` and the test settings in its header. The script builds the Go test server and runs it on the same host as the test client. Use two disposable loopback databases. Do not use a live service.
 
 Local identity tests cover verified issuer/client/signature, concurrent first login, email collision, PKCE and callback replay, expired/outage grants, offboarding, capability/ownership checks and alternate-login/provisioning guards. Media tests cover version races, transcript generations, durable deletion, service work fences and retained effect receipts. JavaScript tests exercise first actual play, stalled/seek negatives, paused/playing URL renewal, denied renewal and playlist item changes. These are automated simulations, not a browser matrix.
 
