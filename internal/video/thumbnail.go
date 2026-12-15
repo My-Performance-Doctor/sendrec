@@ -2,8 +2,8 @@ package video
 
 import (
 	"context"
-	"errors"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -49,12 +49,12 @@ func (h *Handler) UploadThumbnail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	where, args := orgRowFilter(r.Context(), videoID, nil, "AND status = 'ready'")
-	var shareToken string
+	var assetStem string
 	var videoOwnerID string
 	var version int
 	err := h.db.QueryRow(r.Context(),
-		`SELECT share_token, user_id, media_version FROM videos WHERE `+where, args...,
-	).Scan(&shareToken, &videoOwnerID, &version)
+		`SELECT `+recordingAssetStem+`, user_id, media_version FROM videos WHERE `+where, args...,
+	).Scan(&assetStem, &videoOwnerID, &version)
 	if err != nil {
 		httputil.WriteError(w, http.StatusNotFound, "video not found")
 		return
@@ -63,7 +63,7 @@ func (h *Handler) UploadThumbnail(w http.ResponseWriter, r *http.Request) {
 	// A key of its own, recorded as an attempt: nothing changes for the video
 	// until CompleteThumbnail finds the upload there, and an upload that never
 	// completes is swept like any other. #327.
-	thumbKey := replacementFileKey(thumbnailFileKey(videoOwnerID, shareToken), ".jpg")
+	thumbKey := replacementFileKey(thumbnailFileKey(videoOwnerID, assetStem), ".jpg")
 	if err := recordReplacementAttempt(r.Context(), h.db, thumbKey); err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to prepare thumbnail upload")
 		return
@@ -99,18 +99,20 @@ func (h *Handler) CompleteThumbnail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	where, args := orgRowFilter(r.Context(), videoID, nil, "AND status = 'ready'")
-	var shareToken, videoOwnerID string
+	var assetStem, videoOwnerID, previousStem string
 	if err := h.db.QueryRow(r.Context(),
-		`SELECT share_token, user_id FROM videos WHERE `+where, args...,
-	).Scan(&shareToken, &videoOwnerID); err != nil {
+		`SELECT `+recordingAssetStem+`, user_id,
+		 CASE WHEN EXISTS (SELECT 1 FROM mpd_video_state s WHERE s.video_id=videos.id AND s.access_mode='legacy_link_only')
+		  THEN '' ELSE share_token END FROM videos WHERE `+where, args...,
+	).Scan(&assetStem, &videoOwnerID, &previousStem); err != nil {
 		httputil.WriteError(w, http.StatusNotFound, "video not found")
 		return
 	}
 
-	// Only a key UploadThumbnail could have minted for this video.
-	stem := strings.TrimSuffix(thumbnailFileKey(videoOwnerID, shareToken), ".jpg") + "."
-	suffix, ok := strings.CutPrefix(req.ThumbnailKey, stem)
-	if !ok || strings.Contains(suffix, "/") || !strings.HasSuffix(suffix, ".jpg") {
+	// Accept a still-pending upload from before the key change while its stem
+	// is not a live legacy bearer. publishUpload also checks the pending attempt.
+	if !matchesThumbnailKey(req.ThumbnailKey, videoOwnerID, assetStem) &&
+		!matchesThumbnailKey(req.ThumbnailKey, videoOwnerID, previousStem) {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid thumbnailKey")
 		return
 	}
@@ -142,22 +144,31 @@ func (h *Handler) CompleteThumbnail(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func matchesThumbnailKey(key, owner, stem string) bool {
+	if stem == "" {
+		return false
+	}
+	prefix := strings.TrimSuffix(thumbnailFileKey(owner, stem), ".jpg") + "."
+	suffix, ok := strings.CutPrefix(key, prefix)
+	return ok && !strings.Contains(suffix, "/") && strings.HasSuffix(suffix, ".jpg")
+}
+
 func (h *Handler) ResetThumbnail(w http.ResponseWriter, r *http.Request) {
 	videoID := chi.URLParam(r, "id")
 
 	where, args := orgRowFilter(r.Context(), videoID, nil, "AND status = 'ready'")
-	var shareToken, fileKey string
+	var assetStem, fileKey string
 	var thumbKey *string
 	var videoOwnerID string
 	err := h.db.QueryRow(r.Context(),
-		`SELECT share_token, file_key, thumbnail_key, user_id FROM videos WHERE `+where, args...,
-	).Scan(&shareToken, &fileKey, &thumbKey, &videoOwnerID)
+		`SELECT `+recordingAssetStem+`, file_key, thumbnail_key, user_id FROM videos WHERE `+where, args...,
+	).Scan(&assetStem, &fileKey, &thumbKey, &videoOwnerID)
 	if err != nil {
 		httputil.WriteError(w, http.StatusNotFound, "video not found")
 		return
 	}
 
-	thumbnailKey := thumbnailFileKey(videoOwnerID, shareToken)
+	thumbnailKey := thumbnailFileKey(videoOwnerID, assetStem)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	go func() {
@@ -168,8 +179,8 @@ func (h *Handler) ResetThumbnail(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-func thumbnailFileKey(userID, shareToken string) string {
-	return fmt.Sprintf("recordings/%s/%s.jpg", userID, shareToken)
+func thumbnailFileKey(userID, assetStem string) string {
+	return fmt.Sprintf("recordings/%s/%s.jpg", userID, assetStem)
 }
 
 func buildThumbnailArgs(inputPath, outputPath string, seekSeconds int) []string {
@@ -355,16 +366,16 @@ func RegenerateMissingThumbnails(ctx context.Context, db database.DBTX, storage 
 		       AND updated_at < now() - INTERVAL '10 minutes'
 		     ORDER BY thumbnail_retry_at NULLS FIRST, updated_at LIMIT 10
 		     FOR UPDATE SKIP LOCKED)
-		 RETURNING id, user_id, share_token`)
+		 RETURNING id, user_id, `+recordingAssetStem)
 	if err != nil {
 		slog.Error("thumbnail: failed to find missing thumbnails", "error", err)
 		return
 	}
-	type owed struct{ id, userID, shareToken string }
+	type owed struct{ id, userID, assetStem string }
 	var videos []owed
 	for rows.Next() {
 		var v owed
-		if err := rows.Scan(&v.id, &v.userID, &v.shareToken); err != nil {
+		if err := rows.Scan(&v.id, &v.userID, &v.assetStem); err != nil {
 			rows.Close()
 			slog.Error("thumbnail: failed to scan missing thumbnail", "error", err)
 			return
@@ -374,7 +385,7 @@ func RegenerateMissingThumbnails(ctx context.Context, db database.DBTX, storage 
 	rows.Close()
 	for _, v := range videos {
 		jobCtx, cancel := context.WithTimeout(ctx, thumbnailJobTimeout)
-		GenerateThumbnail(jobCtx, db, storage, v.id, thumbnailFileKey(v.userID, v.shareToken))
+		GenerateThumbnail(jobCtx, db, storage, v.id, thumbnailFileKey(v.userID, v.assetStem))
 		cancel()
 	}
 }

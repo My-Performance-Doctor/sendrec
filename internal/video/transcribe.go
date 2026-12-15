@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/sendrec/sendrec/internal/database"
 )
@@ -134,19 +135,45 @@ func processTranscription(ctx context.Context, db database.DBTX, storage ObjectS
 
 	slog.Info("transcribe: starting", "video_id", videoID, "language", language, "provider", transcriber.Name())
 
-	// The failure is recorded on the worker's context, not the job's: a job
-	// that ran out of time still has to say so. BG-07.
+	// Status writes run on a context that outlives the job's: a job that ran
+	// out of time still has to say so. BG-07. A job that ended because the
+	// worker was stopped at shutdown writes nothing: it was handed back to the
+	// queue, or the stuck-job reset will take it.
 	workerCtx := ctx
+	statusCtx := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(workerCtx), 5*time.Second)
+	}
+	stopped := func() bool {
+		if workerCtx.Err() == nil {
+			return false
+		}
+		slog.Info("transcribe: stopped at shutdown, leaving the job to the queue", "video_id", videoID)
+		return true
+	}
 	ctx, cancel := context.WithTimeout(ctx, transcriptionTimeout(duration))
 	defer cancel()
 
 	setFailed := func() {
-		if _, err := db.Exec(workerCtx,
+		if stopped() {
+			return
+		}
+		wctx, wcancel := statusCtx()
+		defer wcancel()
+		if _, err := db.Exec(wctx,
 			`UPDATE videos SET transcript_status = 'failed', transcript_started_at = NULL, updated_at = now() WHERE id = $1 AND media_version = $2 AND ($3=0 OR transcript_generation=$3) AND status != 'deleted'`,
 			videoID, version, generation,
 		); err != nil {
 			slog.Error("transcribe: failed to set failed status", "video_id", videoID, "error", err)
 		}
+	}
+
+	execStatus := func(sql string, args ...any) (any, error) {
+		if stopped() {
+			return nil, nil
+		}
+		wctx, wcancel := statusCtx()
+		defer wcancel()
+		return db.Exec(wctx, sql, args...)
 	}
 
 	tmpVideo, err := os.CreateTemp("", "sendrec-transcribe-*.webm")
@@ -178,7 +205,7 @@ func processTranscription(ctx context.Context, db database.DBTX, storage ObjectS
 	if err := extractAudioAt(ctx, tmpVideoPath, tmpAudioPath); err != nil {
 		if errors.Is(err, errNoAudio) {
 			slog.Info("transcribe: video has no audio stream", "video_id", videoID)
-			if _, dbErr := db.Exec(ctx,
+			if _, dbErr := execStatus(
 				`UPDATE videos SET transcript_status = 'no_audio', transcript_started_at = NULL, updated_at = now() WHERE id = $1 AND media_version = $2 AND ($3=0 OR transcript_generation=$3) AND status != 'deleted'`,
 				videoID, version, generation,
 			); dbErr != nil {
@@ -191,15 +218,28 @@ func processTranscription(ctx context.Context, db database.DBTX, storage ObjectS
 		return
 	}
 
-	segments, err := transcriber.Transcribe(ctx, tmpAudioPath, language)
+	segments, err := transcriber.Transcribe(withTranscriptionVideo(ctx, videoID), tmpAudioPath, language)
 	if err != nil {
 		if errors.Is(err, ErrNoAudio) {
 			slog.Info("transcribe: provider reported no speech", "video_id", videoID)
-			if _, dbErr := db.Exec(ctx,
+			if _, dbErr := execStatus(
 				`UPDATE videos SET transcript_status = 'no_audio', transcript_started_at = NULL, updated_at = now() WHERE id = $1 AND media_version = $2 AND ($3=0 OR transcript_generation=$3) AND status != 'deleted'`,
 				videoID, version, generation,
 			); dbErr != nil {
 				slog.Error("transcribe: failed to set no_audio status", "video_id", videoID, "error", dbErr)
+			}
+			return
+		}
+		if errors.Is(err, errWhisperBusy) {
+			// The job waited for Whisper and never ran. Back to the queue: the
+			// worker claims nothing while Whisper is busy, so it starts once
+			// Whisper is free, with a deadline of its own.
+			slog.Warn("transcribe: Whisper busy until the deadline, requeueing", "video_id", videoID)
+			if _, dbErr := execStatus(
+				`UPDATE videos SET transcript_status = 'pending', transcript_generation = transcript_generation + 1, transcript_started_at = NULL, updated_at = now() WHERE id = $1 AND media_version = $2 AND transcript_generation = $3 AND transcript_status = 'processing' AND status != 'deleted'`,
+				videoID, version, generation,
+			); dbErr != nil {
+				slog.Error("transcribe: failed to requeue", "video_id", videoID, "error", dbErr)
 			}
 			return
 		}
@@ -270,4 +310,17 @@ func processTranscription(ctx context.Context, db database.DBTX, storage ObjectS
 			slog.Error("transcribe: failed to enqueue summary", "video_id", videoID, "error", err)
 		}
 	}
+}
+
+// transcriptionVideoKey carries the video being transcribed, so a provider's
+// log lines join the worker's, which name the video and not the provider's job.
+type transcriptionVideoKey struct{}
+
+func withTranscriptionVideo(ctx context.Context, videoID string) context.Context {
+	return context.WithValue(ctx, transcriptionVideoKey{}, videoID)
+}
+
+func transcriptionVideo(ctx context.Context) string {
+	id, _ := ctx.Value(transcriptionVideoKey{}).(string)
+	return id
 }

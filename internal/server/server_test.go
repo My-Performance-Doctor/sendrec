@@ -38,6 +38,10 @@ func (m *mockStorage) GenerateDownloadURL(ctx context.Context, key string, expir
 	return "https://example.com/download", nil
 }
 
+func (m *mockStorage) GenerateDownloadURLNoStore(ctx context.Context, key string, expiry time.Duration) (string, error) {
+	return m.GenerateDownloadURL(ctx, key, expiry)
+}
+
 func (m *mockStorage) GenerateDownloadURLWithDisposition(ctx context.Context, key string, filename string, expiry time.Duration) (string, error) {
 	return "https://example.com/download?disposition=attachment", nil
 }
@@ -437,7 +441,7 @@ func TestTranscriptRoutesDoNotShadow(t *testing.T) {
 		t.Fatalf("failed to close multipart writer: %v", err)
 	}
 
-	mock.ExpectQuery(`SELECT user_id, share_token, media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
+	mock.ExpectQuery(`SELECT user_id, CASE WHEN.*media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
 		WithArgs("video-1", "user-1").
 		WillReturnRows(pgxmock.NewRows([]string{"user_id", "share_token", "media_version"}).AddRow("user-1", "tok", 0))
 
@@ -483,7 +487,7 @@ func TestUploadTranscriptRouteAcceptsBodyOverGenericLimit(t *testing.T) {
 		t.Fatalf("failed to generate access token: %v", err)
 	}
 
-	mock.ExpectQuery(`SELECT user_id, share_token, media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
+	mock.ExpectQuery(`SELECT user_id, CASE WHEN.*media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
 		WithArgs("video-1", "user-1").
 		WillReturnRows(pgxmock.NewRows([]string{"user_id", "share_token", "media_version"}).AddRow("user-1", "tok", 0))
 
@@ -1653,4 +1657,9 @@ func (db unmanagedDB) QueryRow(ctx context.Context, q string, args ...any) pgx.R
 		return unmanagedRow{}
 	}
 	return db.DBTX.QueryRow(ctx, q, args...)
+}
+
+// Begin passes transactions through, for handlers that open one.
+func (db unmanagedDB) Begin(ctx context.Context) (pgx.Tx, error) {
+	return db.DBTX.(database.Beginner).Begin(ctx)
 }

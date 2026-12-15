@@ -231,7 +231,7 @@ func (h *Handler) PostWatchComment(w http.ResponseWriter, r *http.Request) {
 	// turned on comment emails or connected Slack.
 	shouldWebhookComment := h.webhookClient != nil
 
-	if !req.IsPrivate && !quickReaction && callerUserID != ownerID && (shouldEmailComment || shouldSlackComment || shouldWebhookComment) {
+	if !legacyLinkRequest(r.Context()) && !req.IsPrivate && !quickReaction && callerUserID != ownerID && (shouldEmailComment || shouldSlackComment || shouldWebhookComment) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()

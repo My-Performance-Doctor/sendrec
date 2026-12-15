@@ -61,6 +61,23 @@ func (l *Limiter) allow(ip string) bool {
 	return true
 }
 
+// Allow spends one token from key's bucket, creating the bucket on first use, and
+// reports whether there was one to spend. It is the bucket Middleware uses, keyed
+// by the caller instead of by client address.
+func (l *Limiter) Allow(key string) bool { return l.allow(key) }
+
+// Exhausted reports whether key's bucket holds less than one token. It spends
+// nothing, changes no bucket and creates none: a key never seen has a full bucket.
+func (l *Limiter) Exhausted(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	v, exists := l.visitors[key]
+	if !exists {
+		return false
+	}
+	return min(v.tokens+time.Since(v.lastSeen).Seconds()*l.rate, l.burst) < 1
+}
+
 func (l *Limiter) cleanup() {
 	for {
 		time.Sleep(5 * time.Minute)

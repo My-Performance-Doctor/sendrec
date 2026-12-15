@@ -393,3 +393,46 @@ func TestMiddlewarePassesEverythingWhenDisabled(t *testing.T) {
 		}
 	}
 }
+
+// Allow spends from the caller's key as Middleware spends from an address. The
+// refill is too slow to add a token during the test.
+func TestAllowSpendsFromTheNamedBucket(t *testing.T) {
+	limiter := NewLimiter(1e-9, 2)
+	for i := 0; i < 2; i++ {
+		if !limiter.Allow("synthetic-key") {
+			t.Fatalf("a full bucket refused request %d", i+1)
+		}
+	}
+	if limiter.Allow("synthetic-key") {
+		t.Fatal("an empty bucket allowed a request")
+	}
+	if !limiter.Allow("another-key") {
+		t.Fatal("another key shares the bucket")
+	}
+}
+
+// Exhausted only reports: it creates no bucket for a key it has not seen and
+// spends nothing from one it has.
+func TestExhaustedSpendsAndCreatesNothing(t *testing.T) {
+	limiter := NewLimiter(1e-9, 2)
+	for i := 0; i < 5; i++ {
+		if limiter.Exhausted("unseen") {
+			t.Fatal("an unseen key is exhausted")
+		}
+	}
+	if n := len(limiter.visitors); n != 0 {
+		t.Fatalf("Exhausted created %d buckets", n)
+	}
+	limiter.Allow("seen")
+	for i := 0; i < 5; i++ {
+		if limiter.Exhausted("seen") {
+			t.Fatal("a bucket with one token left is exhausted")
+		}
+	}
+	if !limiter.Allow("seen") {
+		t.Fatal("Exhausted spent the last token")
+	}
+	if !limiter.Exhausted("seen") || limiter.Allow("seen") {
+		t.Fatal("an empty bucket is not exhausted")
+	}
+}

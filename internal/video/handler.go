@@ -18,6 +18,7 @@ import (
 type ObjectStorage interface {
 	GenerateUploadURL(ctx context.Context, key string, contentType string, contentLength int64, expiry time.Duration) (string, error)
 	GenerateDownloadURL(ctx context.Context, key string, expiry time.Duration) (string, error)
+	GenerateDownloadURLNoStore(ctx context.Context, key string, expiry time.Duration) (string, error)
 	GenerateDownloadURLWithDisposition(ctx context.Context, key string, filename string, expiry time.Duration) (string, error)
 	DeleteObject(ctx context.Context, key string) error
 	HeadObject(ctx context.Context, key string) (int64, string, error)
@@ -46,6 +47,7 @@ type GeoResolver interface {
 
 type Handler struct {
 	db                      database.DBTX
+	mpdWatchShare           bool
 	storage                 ObjectStorage
 	baseURL                 string
 	maxUploadBytes          int64
@@ -109,6 +111,13 @@ func (h *Handler) SetAnalyticsScript(script string) {
 	h.analyticsScript = script
 }
 
+// SetMPDWatchShare turns on the watched share in MPD playback events
+// (video.playback_progress, and watchedShare on video.playback_completed).
+// Off until mpd-api accepts them (MPD-460).
+func (h *Handler) SetMPDWatchShare(enabled bool) {
+	h.mpdWatchShare = enabled
+}
+
 func (h *Handler) SetAIEnabled(enabled bool) {
 	h.aiEnabled = enabled
 }
@@ -119,6 +128,7 @@ func (h *Handler) SetTranscriptionEnabled(enabled bool) {
 
 func (h *Handler) SetNoiseReductionFilter(filter string) {
 	h.noiseReductionFilter = filter
+	noiseReductionFilter.Store(&filter)
 }
 
 func (h *Handler) SetWebhookClient(c *webhook.Client) {

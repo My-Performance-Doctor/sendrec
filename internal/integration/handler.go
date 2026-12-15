@@ -186,18 +186,18 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 		role := auth.OrgRoleFromContext(r.Context())
 		if organization.IsAdminOrOwner(role) {
 			err = h.db.QueryRow(r.Context(),
-				"SELECT title, share_token, transcript_json FROM videos WHERE id = $1 AND organization_id = $2",
+				"SELECT title, share_token, transcript_json FROM videos WHERE id = $1 AND organization_id = $2 AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=videos.id)",
 				videoID, orgID,
 			).Scan(&title, &shareToken, &transcriptJSON)
 		} else {
 			err = h.db.QueryRow(r.Context(),
-				"SELECT title, share_token, transcript_json FROM videos WHERE id = $1 AND user_id = $2 AND organization_id = $3",
+				"SELECT title, share_token, transcript_json FROM videos WHERE id = $1 AND user_id = $2 AND organization_id = $3 AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=videos.id)",
 				videoID, userID, orgID,
 			).Scan(&title, &shareToken, &transcriptJSON)
 		}
 	} else {
 		err = h.db.QueryRow(r.Context(),
-			"SELECT title, share_token, transcript_json FROM videos WHERE id = $1 AND user_id = $2 AND organization_id IS NULL",
+			"SELECT title, share_token, transcript_json FROM videos WHERE id = $1 AND user_id = $2 AND organization_id IS NULL AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=videos.id)",
 			videoID, userID,
 		).Scan(&title, &shareToken, &transcriptJSON)
 	}

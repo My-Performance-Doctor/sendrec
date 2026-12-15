@@ -55,6 +55,7 @@ func processDigest(ctx context.Context, db database.DBTX, notifier ViewNotifier,
 		 LEFT JOIN recent_views rv ON rv.video_id = v.id
 		 LEFT JOIN recent_comments rc ON rc.video_id = v.id
 		 WHERE v.status != 'deleted'
+		   AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=v.id)
 		   -- A video set to digest collects its views even when the account asks
 		   -- for something else. Comments have no per-video setting, so they stay
 		   -- with the account mode.

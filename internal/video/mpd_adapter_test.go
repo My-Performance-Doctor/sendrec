@@ -37,7 +37,7 @@ func seedManagedAdapter(t *testing.T) (*pgxpool.Pool, *Handler, *MPDAdapter, str
 	}
 	h := NewHandler(db, newMemStorage(map[string]string{"synthetic.mp4": "synthetic bytes"}), "https://sendrec.example.test", 10000000, 0, 0, 0, "synthetic-hmac-key", true)
 	sum := sha256.Sum256([]byte(strings.Repeat("s", 32)))
-	return db, h, h.MPDAdapter(MPDServiceConfig{Enabled: true, WorkspaceID: org, TenantID: tenant, TokenHashes: []string{hex.EncodeToString(sum[:])}, RequirePassword: true}), id, share
+	return db, h, h.MPDAdapter(MPDServiceConfig{Enabled: true, WorkspaceID: org, TenantID: tenant, TokenHashes: []string{hex.EncodeToString(sum[:])}}), id, share
 }
 func adapterRequest(a *MPDAdapter, id, op, body, work, key string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest("PUT", "/api/integrations/mpd/videos/"+id+"/"+op, strings.NewReader(body))
@@ -88,6 +88,10 @@ func TestMPDAdapterWorkFenceAndImmutableReceipt(t *testing.T) {
 	}
 	if want := a.h.baseURL + "/" + share; *metadata.WatchURL != want {
 		t.Fatalf("watchUrl %q, want the short link %q", *metadata.WatchURL, want)
+	}
+	w = adapterRequest(a, id, "publication", `{"mediaVersion":1,"published":true,"accessMode":"password_required"}`, "31", "publish")
+	if w.Code != 200 || strings.Contains(w.Body.String(), "accessMode") {
+		t.Fatalf("explicit default did not replay the ordinary receipt: %d %s", w.Code, w.Body.String())
 	}
 	// Current receipt replay must return the original response without publishing again.
 	w = adapterRequest(a, id, "publication", `{"mediaVersion":1,"published":false}`, "32", "unpublish")

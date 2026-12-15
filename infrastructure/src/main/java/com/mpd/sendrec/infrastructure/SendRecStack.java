@@ -5,10 +5,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import software.amazon.awscdk.CfnOutput;
+import software.amazon.awscdk.CfnResource;
 import software.amazon.awscdk.Duration;
 import software.amazon.awscdk.RemovalPolicy;
 import software.amazon.awscdk.Stack;
 import software.amazon.awscdk.StackProps;
+import software.amazon.awscdk.services.ec2.CfnSecurityGroupIngress;
 import software.amazon.awscdk.services.ec2.IVpc;
 import software.amazon.awscdk.services.ec2.InstanceClass;
 import software.amazon.awscdk.services.ec2.InstanceSize;
@@ -46,6 +48,7 @@ import software.amazon.awscdk.services.elasticloadbalancingv2.ListenerCertificat
 import software.amazon.awscdk.services.elasticloadbalancingv2.RedirectOptions;
 import software.amazon.awscdk.services.elasticloadbalancingv2.SslPolicy;
 import software.amazon.awscdk.services.elasticloadbalancingv2.TargetType;
+import software.amazon.awscdk.services.lambda.CfnPermission;
 import software.amazon.awscdk.services.logs.LogGroup;
 import software.amazon.awscdk.services.logs.RetentionDays;
 import software.amazon.awscdk.services.rds.Credentials;
@@ -61,8 +64,10 @@ import software.amazon.awscdk.services.s3.BucketEncryption;
 import software.amazon.awscdk.services.s3.CorsRule;
 import software.amazon.awscdk.services.s3.HttpMethods;
 import software.amazon.awscdk.services.s3.LifecycleRule;
+import software.amazon.awscdk.services.secretsmanager.CfnSecret;
 import software.amazon.awscdk.services.secretsmanager.SecretStringGenerator;
 import software.constructs.Construct;
+import software.constructs.IConstruct;
 
 /**
  * SendRec on Fargate: one task behind an ALB, one RDS Postgres instance, one S3 bucket.
@@ -73,6 +78,8 @@ import software.constructs.Construct;
  */
 public class SendRecStack extends Stack {
   private static final int CONTAINER_PORT = 8080;
+  /** The public base URL, which the pipeline reads to check the version a deploy shipped. */
+  private CfnOutput baseUrlOutput;
   private static final String WHISPER_MODEL_URL =
       "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin";
   private static final String WHISPER_MODEL_SHA256 =
@@ -89,6 +96,10 @@ public class SendRecStack extends Stack {
   SendRecStack(final Construct scope, final String id, final StackProps props,
       final EnvironmentConfig config, final IVpc suppliedVpc) {
     super(scope, id, props);
+    // Production names its count on every deploy. Staging passes none: a null
+    // desiredCount leaves DesiredCount out of the template, and CloudFormation
+    // then keeps a running service's count on every update.
+    Integer productionTaskCount = config.production() ? ProductionConfig.taskCount(this) : null;
 
     DeploymentOptions options = new DeploymentOptions(this);
     if (config.production() && (options.bootstrap || !options.bootstrapIp.isEmpty())) {
@@ -102,11 +113,7 @@ public class SendRecStack extends Stack {
       throw new IllegalArgumentException("Release image requires a same-account Sydney ECR digest");
     }
 
-    IVpc vpc =
-        suppliedVpc != null ? suppliedVpc : Vpc.fromLookup(
-            this,
-            "Vpc",
-            VpcLookupOptions.builder().vpcId(config.vpcId()).region(this.getRegion()).build());
+    IVpc vpc = suppliedVpc != null ? suppliedVpc : vpc(config.vpcId());
 
     // Storage -----------------------------------------------------------------------------
     Bucket recordings =
@@ -115,7 +122,8 @@ public class SendRecStack extends Stack {
             .blockPublicAccess(BlockPublicAccess.BLOCK_ALL)
             .encryption(BucketEncryption.S3_MANAGED)
             .versioned(config.production())
-            .lifecycleRules(List.of(recordingsLifecycle(config.production())))
+            .lifecycleRules(List.of(recordingsLifecycle(config.production()), transcriptionLifecycle(),
+                transcriptionDeleteMarkers()))
             .enforceSsl(true)
             .removalPolicy(RemovalPolicy.RETAIN)
             .build();
@@ -166,7 +174,9 @@ public class SendRecStack extends Stack {
     Distribution.Builder distributionBuilder = Distribution.Builder.create(this, "Distribution")
         .defaultBehavior(BehaviorOptions.builder()
             .origin(VpcOrigin.withApplicationLoadBalancer(alb,
-                VpcOriginWithEndpointProps.builder().protocolPolicy(OriginProtocolPolicy.HTTP_ONLY).build()))
+                VpcOriginWithEndpointProps.builder().protocolPolicy(OriginProtocolPolicy.HTTP_ONLY)
+                    .originId(config.production() ? "SendRecProductionDistributionOrigin1A6A8560F" : "SendRecStagingDistributionOrigin1A250414A")
+                    .build()))
             .viewerProtocolPolicy(ViewerProtocolPolicy.REDIRECT_TO_HTTPS)
             .allowedMethods(AllowedMethods.ALLOW_ALL)
             .cachePolicy(CachePolicy.CACHING_DISABLED)
@@ -232,6 +242,19 @@ public class SendRecStack extends Stack {
             .build();
     database.getSecret().applyRemovalPolicy(RemovalPolicy.RETAIN);
     database.getConnections().allowFrom(serviceSecurityGroup, Port.tcp(5432), "SendRec tasks");
+
+    // CDK includes the enclosing pipeline stage in these generated IDs. Keep the IDs of the
+    // standalone stacks so CloudFormation updates the existing secret and network rules.
+    var databaseCredential = (CfnSecret) database.getNode().findChild("Secret").getNode().getDefaultChild();
+    databaseCredential.overrideLogicalId(config.production()
+        ? "SendRecProductionDatabaseSecretEFDFD25522ea495b0eb589fbb03df2419ad2c419"
+        : "SendRecStagingDatabaseSecret728D270122ea495b0eb589fbb03df2419ad2c419");
+    pinChildId(database.getNode().findChild("SecurityGroup"), CfnSecurityGroupIngress.class, config.production()
+        ? "DatabaseSecurityGroupfromSendRecProductionServiceSecurityGroupFF15E53154328BE1C825"
+        : "DatabaseSecurityGroupfromSendRecStagingServiceSecurityGroup9FA8EF055432D6F0BCE2");
+    pinChildId(serviceSecurityGroup, CfnSecurityGroupIngress.class, config.production()
+        ? "ServiceSecurityGroupfromSendRecProductionAlbSecurityGroup36DF5075808031083179"
+        : "ServiceSecurityGroupfromSendRecStagingAlbSecurityGroupCD786883808062BB8A57");
 
     software.amazon.awscdk.services.secretsmanager.Secret jwtSecret =
         software.amazon.awscdk.services.secretsmanager.Secret.Builder.create(this, "JwtSecret")
@@ -314,7 +337,37 @@ public class SendRecStack extends Stack {
     environment.put("REGISTRATION_ENABLED", Boolean.toString(options.bootstrap));
     environment.put("API_DOCS_ENABLED", "true");
     environment.put("TRANSCRIPTION_ENABLED", "true");
-    environment.put("TRANSCRIPTION_PROVIDER", "local");
+    String transcriptionProvider = transcriptionProvider();
+    environment.put("TRANSCRIPTION_PROVIDER", transcriptionProvider);
+    if ("aws".equals(transcriptionProvider)) {
+      // Amazon Transcribe reads the staged audio and writes its output with the task role's own
+      // bucket access (forward access sessions). A job may only write under transcribe/, and any
+      // object call an AWS service makes for the role outside transcribe/ is denied, so a job can
+      // neither read a recording nor overwrite a published caption.
+      environment.put("TRANSCRIPTION_LANGUAGE_CODE", "en-AU");
+      String jobs = "arn:" + getPartition() + ":transcribe:" + getRegion() + ":" + getAccount()
+          + ":transcription-job/sendrec-*";
+      taskDefinition.getTaskRole().addToPrincipalPolicy(
+          software.amazon.awscdk.services.iam.PolicyStatement.Builder.create()
+              .actions(List.of("transcribe:StartTranscriptionJob"))
+              .resources(List.of(jobs))
+              .conditions(Map.of(
+                  "StringEquals", Map.of("transcribe:OutputBucketName", recordings.getBucketName()),
+                  "StringLike", Map.of("transcribe:OutputKey", "transcribe/*")))
+              .build());
+      taskDefinition.getTaskRole().addToPrincipalPolicy(
+          software.amazon.awscdk.services.iam.PolicyStatement.Builder.create()
+              .actions(List.of("transcribe:GetTranscriptionJob", "transcribe:DeleteTranscriptionJob"))
+              .resources(List.of(jobs))
+              .build());
+      taskDefinition.getTaskRole().addToPrincipalPolicy(
+          software.amazon.awscdk.services.iam.PolicyStatement.Builder.create()
+              .effect(software.amazon.awscdk.services.iam.Effect.DENY)
+              .actions(List.of("s3:GetObject*", "s3:PutObject*"))
+              .notResources(List.of(recordings.arnForObjects("transcribe/*")))
+              .conditions(Map.of("Bool", Map.of("aws:ViaAWSService", "true")))
+              .build());
+    }
     environment.put("WHISPER_MODEL_PATH", "/tmp/models/ggml-small.bin");
     environment.put("WHISPER_MODEL_URL", WHISPER_MODEL_URL);
     environment.put("WHISPER_MODEL_SHA256", WHISPER_MODEL_SHA256);
@@ -361,6 +414,10 @@ public class SendRecStack extends Stack {
             .environment(environment)
             .secrets(secrets)
             .portMappings(List.of(PortMapping.builder().containerPort(CONTAINER_PORT).build()))
+            // Shutdown hands the running transcript back (up to 5 s), stops it and waits for its
+            // cleanup (up to 12 s), releases encode leases and drains HTTP (up to 10 s). The
+            // default 30 s leaves no margin; Fargate allows up to 120.
+            .stopTimeout(Duration.seconds(60))
             .logging(
                 LogDrivers.awsLogs(
                     AwsLogDriverProps.builder().logGroup(logGroup).streamPrefix("sendrec").build()))
@@ -371,7 +428,10 @@ public class SendRecStack extends Stack {
             .cluster(cluster)
             .serviceName(prefix + "-service")
             .taskDefinition(taskDefinition)
-            .desiredCount(config.production() ? 0 : 1)
+            // Production states its count on every deploy, so a deploy can never
+            // fall back to a default and stop the service. Staging names none and
+            // keeps whatever count it runs (1 when the service is first created).
+            .desiredCount(productionTaskCount)
             .minHealthyPercent(config.production() ? 100 : 0)
             .maxHealthyPercent(config.production() ? 200 : 100)
             .circuitBreaker(software.amazon.awscdk.services.ecs.DeploymentCircuitBreaker.builder().rollback(true).build())
@@ -417,10 +477,17 @@ public class SendRecStack extends Stack {
       migrationEnvironment.put("MIGRATIONS_MODE", "only");
       Map<String, Secret> migrationSecrets = new HashMap<>();
       for (String name : List.of("DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD")) migrationSecrets.put(name, secrets.get(name));
-      migration.addContainer("migration", ContainerDefinitionOptions.builder().image(releaseImage)
+      migration.addContainer(MigrationRun.CONTAINER, ContainerDefinitionOptions.builder().image(releaseImage)
           .environment(migrationEnvironment).secrets(migrationSecrets)
           .logging(LogDrivers.awsLogs(AwsLogDriverProps.builder().logGroup(logGroup).streamPrefix("migration").build())).build());
       CfnOutput.Builder.create(this, "MigrationTaskDefinitionArn").value(migration.getTaskDefinitionArn()).build();
+      // The app runs with MIGRATIONS_MODE=skip, so every deploy migrates first: once the database
+      // exists, and before the service moves to the new definition.
+      var migrationRun = MigrationRun.add(this, cluster, migration, vpc.selectSubnets(
+          SubnetSelection.builder().subnetType(SubnetType.PRIVATE_WITH_EGRESS).build()).getSubnetIds(),
+          serviceSecurityGroup, logGroup);
+      migrationRun.getNode().addDependency(database);
+      service.getNode().addDependency(migrationRun);
       if (config.production()) addProductionAlarms(config, database, service, targetGroup, logGroup);
     }
     CfnOutput.Builder.create(this, "ClusterArn").value(cluster.getClusterArn()).build();
@@ -429,7 +496,7 @@ public class SendRecStack extends Stack {
     CfnOutput.Builder.create(this, "ServiceSecurityGroupId").value(serviceSecurityGroup.getSecurityGroupId()).build();
     CfnOutput.Builder.create(this, "PrivateSubnetIds").value(String.join(",", vpc.selectSubnets(
         SubnetSelection.builder().subnetType(SubnetType.PRIVATE_WITH_EGRESS).build()).getSubnetIds())).build();
-    CfnOutput.Builder.create(this, "BaseUrl").value(baseUrl).build();
+    baseUrlOutput = CfnOutput.Builder.create(this, "BaseUrl").value(baseUrl).build();
     CfnOutput.Builder.create(this, "AlbDnsName").value(alb.getLoadBalancerDnsName()).build();
     CfnOutput.Builder.create(this, "DistributionId").value(distribution.getDistributionId()).build();
     CfnOutput.Builder.create(this, "ClusterName").value(cluster.getClusterName()).build();
@@ -440,12 +507,55 @@ public class SendRecStack extends Stack {
         .build();
     // RDS returns an attached-secret wrapper. Retaining that wrapper alone does
     // not retain the generated credential resource, so retain every owned secret.
-    for (software.constructs.IConstruct child : getNode().findAll()) {
-      if (child instanceof software.amazon.awscdk.services.secretsmanager.CfnSecret secret) {
+    for (IConstruct child : getNode().findAll()) {
+      if (child instanceof CfnSecret secret) {
         secret.applyRemovalPolicy(RemovalPolicy.RETAIN);
       }
     }
   }
+
+  private static void pinChildId(IConstruct parent, Class<? extends CfnResource> type, String id) {
+    var matches = parent.getNode().getChildren().stream().filter(type::isInstance).map(type::cast).toList();
+    if (matches.size() != 1) {
+      throw new IllegalStateException("Expected one " + type.getSimpleName() + " under " + parent.getNode().getPath());
+    }
+    matches.getFirst().overrideLogicalId(id);
+  }
+
+  /** The stage context keys that name the network instead of a lookup, as the pipeline passes them. */
+  static final List<String> NETWORK_KEYS = List.of("vpcAvailabilityZones", "vpcPrivateSubnetIds", "vpcIsolatedSubnetIds");
+
+  /**
+   * The pipeline names the network in its stage context (comma-separated, in zone order), so its
+   * Build step needs no CDK lookup role in staging or production: those roles can read every
+   * bucket, recordings included. A hand deploy without them looks the VPC up as before.
+   */
+  private IVpc vpc(String vpcId) {
+    List<String> present = NETWORK_KEYS.stream().filter(key -> getNode().tryGetContext(key) != null).toList();
+    if (present.isEmpty()) {
+      return Vpc.fromLookup(this, "Vpc", VpcLookupOptions.builder().vpcId(vpcId).region(getRegion()).build());
+    }
+    if (present.size() != NETWORK_KEYS.size()) throw new IllegalArgumentException("Name all of " + NETWORK_KEYS + " or none");
+    List<String> zones = listContext("vpcAvailabilityZones", getRegion() + "[a-z]");
+    List<String> privateSubnets = listContext("vpcPrivateSubnetIds", "subnet-[0-9a-f]+");
+    List<String> isolatedSubnets = listContext("vpcIsolatedSubnetIds", "subnet-[0-9a-f]+");
+    if (privateSubnets.size() != zones.size() || isolatedSubnets.size() != zones.size())
+      throw new IllegalArgumentException("Name one private and one isolated subnet per availability zone");
+    return Vpc.fromVpcAttributes(this, "Vpc", software.amazon.awscdk.services.ec2.VpcAttributes.builder()
+        .vpcId(vpcId).availabilityZones(zones).privateSubnetIds(privateSubnets).isolatedSubnetIds(isolatedSubnets).build());
+  }
+
+  private List<String> listContext(String key, String pattern) {
+    List<String> values = java.util.Arrays.stream(getNode().tryGetContext(key).toString().split(",")).map(String::strip).toList();
+    if (values.isEmpty() || values.stream().anyMatch(v -> !v.matches(pattern)) || values.stream().distinct().count() != values.size())
+      throw new IllegalArgumentException(key + " must be a comma-separated list matching " + pattern);
+    return values;
+  }
+
+  CfnOutput baseUrlOutput() {
+    return baseUrlOutput;
+  }
+
   private void addProductionAlarms(EnvironmentConfig config, DatabaseInstance database,
       FargateService service, ApplicationTargetGroup targets, LogGroup logs) {
     String probeCode;
@@ -460,9 +570,11 @@ public class SendRecStack extends Stack {
         .actions(List.of("rds:DescribeDBInstances")).resources(List.of(database.getInstanceArn())).build());
     backupProbe.addToRolePolicy(software.amazon.awscdk.services.iam.PolicyStatement.Builder.create()
         .actions(List.of("ecs:DescribeServices")).resources(List.of(service.getServiceArn())).build());
-    software.amazon.awscdk.services.events.Rule.Builder.create(this, "BackupProbeSchedule")
+    var backupSchedule = software.amazon.awscdk.services.events.Rule.Builder.create(this, "BackupProbeSchedule")
         .schedule(software.amazon.awscdk.services.events.Schedule.rate(Duration.minutes(5)))
         .targets(List.of(new software.amazon.awscdk.services.events.targets.LambdaFunction(backupProbe))).build();
+    pinChildId(backupSchedule, CfnPermission.class,
+        "BackupProbeScheduleAllowEventRuleSendRecProductionBackupProbe7A2D5456400AA9F3");
     var destination = software.amazon.awscdk.services.sns.Topic.fromTopicArn(this, "OperationalDestination", config.alertTopicArn());
     Map<String, software.amazon.awscdk.services.cloudwatch.IMetric> metrics = new HashMap<>();
     metrics.put("Target5xx", targets.metricHttpCodeTarget(software.amazon.awscdk.services.elasticloadbalancingv2.HttpCodeTarget.TARGET_5XX_COUNT));
@@ -499,7 +611,7 @@ public class SendRecStack extends Stack {
         double missingValue = item.getKey().equals("Target5xx") ? 0 : threshold;
         signal = software.amazon.awscdk.services.cloudwatch.MathExpression.Builder.create()
             .expression("IF(desired > 0, FILL(signal, " + missingValue + "), 0)")
-            .usingMetrics(Map.of("desired", desiredCount, "signal", item.getValue()))
+            .usingMetrics(new java.util.TreeMap<>(Map.of("desired", desiredCount, "signal", item.getValue())))
             .period(Duration.minutes(5)).build();
       }
       var alarm = software.amazon.awscdk.services.cloudwatch.Alarm.Builder.create(this, item.getKey() + "Alarm")
@@ -545,6 +657,40 @@ public class SendRecStack extends Stack {
     if (size == null || "small".equals(size.toString())) return InstanceSize.SMALL;
     if ("micro".equals(size.toString())) return InstanceSize.MICRO;
     throw new IllegalArgumentException("productionDatabaseSize must be micro or small");
+  }
+
+  /**
+   * Amazon Transcribe's audio and output live under `transcribe/` only while a job runs. The
+   * provider deletes every version of both when a job ends; a task that stops mid-job can leave them
+   * behind, so current and noncurrent copies expire after a day.
+   */
+  static LifecycleRule transcriptionLifecycle() {
+    return LifecycleRule.builder()
+        .id("ExpireTranscriptionStaging")
+        .prefix("transcribe/")
+        .expiration(Duration.days(1))
+        .noncurrentVersionExpiration(Duration.days(1))
+        .build();
+  }
+
+  /**
+   * Delete markers left once a staged object's versions have expired. S3 does not accept this in the
+   * same rule as a dated expiration, so it is a rule of its own.
+   */
+  static LifecycleRule transcriptionDeleteMarkers() {
+    return LifecycleRule.builder()
+        .id("RemoveTranscriptionDeleteMarkers")
+        .prefix("transcribe/")
+        .expiredObjectDeleteMarker(true)
+        .build();
+  }
+
+  /** `transcriptionProvider`: local Whisper by default, or aws for Amazon Transcribe. */
+  private String transcriptionProvider() {
+    Object value = getNode().tryGetContext("transcriptionProvider");
+    if (value == null || "local".equals(value.toString())) return "local";
+    if ("aws".equals(value.toString())) return "aws";
+    throw new IllegalArgumentException("transcriptionProvider must be local or aws");
   }
 
   /**

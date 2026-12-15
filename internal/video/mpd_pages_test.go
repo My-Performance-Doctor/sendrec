@@ -5,11 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/pashagolub/pgxmock/v5"
 	"github.com/sendrec/sendrec/internal/httputil"
 )
@@ -104,6 +106,7 @@ func TestWatchPage_Managed_UnlockedPageUsesMPDLookAndNoSignInLink(t *testing.T) 
 	expectManagedWatchRow(mock, shareToken, "Sleep check-in", &password, nil)
 	expectViewRecording(mock, "vid-1")
 	expectManagedSummary(mock, nil)
+	expectCreatorPhoto(mock, nil)
 
 	handler := NewHandler(mock, &mockStorage{downloadURL: "https://s3.example.com/video.webm"}, testBaseURL, 0, 0, 0, 0, testHMACSecret, false)
 	req := managedWatchRequest(shareToken)
@@ -111,16 +114,86 @@ func TestWatchPage_Managed_UnlockedPageUsesMPDLookAndNoSignInLink(t *testing.T) 
 	rec := serveWatchPage(handler, req)
 
 	body := rec.Body.String()
+	if !strings.Contains(body, `<span class="video-meta-avatar">A</span>`) {
+		t.Error("a staff member without a photo keeps their initials")
+	}
 	if !strings.Contains(body, "<video") || !strings.Contains(body, "--brand-bg: #f4f7f6") || !strings.Contains(body, "/images/mpd-orb.svg") {
 		t.Error("expected the video with MPD's look")
 	}
 	if strings.Contains(body, `href="`+testBaseURL+`" class="logo"`) {
 		t.Error("the logo should not lead a patient to SendRec's sign-in")
 	}
+	// The source offer must stay a visible, recognisable link, not only markup:
+	// no .branding rule in the MPD CSS may hide it, and the link stays underlined.
+	underlined := false
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(mpdWatchCSS, "")
+	css = regexp.MustCompile(`\s+`).ReplaceAllString(strings.ToLower(css), "")
+	for _, rule := range regexp.MustCompile(`[^{}]*\.branding[^{}]*\{[^}]*\}`).FindAllString(css, -1) {
+		compact := strings.TrimSpace(rule)
+		for _, hidden := range []string{"display:none", "visibility:hidden", "opacity:0;", "opacity:0}", "opacity:0!", "font-size:0;", "font-size:0}", "font-size:0!", "font-size:0px", "{color:transparent", ";color:transparent", "text-decoration:none", "text-decoration-line:none"} {
+			if strings.Contains(compact, hidden) {
+				t.Errorf("mpdWatchCSS rule %q hides or disguises the source offer (%s)", rule, hidden)
+			}
+		}
+		if strings.HasPrefix(compact, ".brandinga{") && strings.Contains(compact, "text-decoration:underline") {
+			underlined = true
+		}
+	}
+	if !underlined {
+		t.Error("mpdWatchCSS no longer underlines the source-code link")
+	}
 	if !strings.Contains(body, `<a href="`+mpdSourceURL+`">Source code</a>`) || strings.Contains(body, "Recorded with SendRec") || strings.Contains(body, `href="https://sendrec.eu"`) {
 		t.Error("the footer should offer the source, not credit SendRec")
 	}
 	waitAndCheckExpectations(t, mock)
+}
+
+func expectCreatorPhoto(mock pgxmock.PgxPoolIface, jpeg []byte) {
+	query := mock.ExpectQuery(`SELECT jpeg FROM mpd_staff_photos`).WithArgs("owner-user-id")
+	if jpeg == nil {
+		query.WillReturnError(pgx.ErrNoRows)
+		return
+	}
+	query.WillReturnRows(pgxmock.NewRows([]string{"jpeg"}).AddRow(jpeg))
+}
+
+func TestWatchPage_Managed_ShowsTheStaffPhoto(t *testing.T) {
+	mock, err := pgxmock.NewPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mock.Close()
+	mock.MatchExpectationsInOrder(false)
+	password, _ := hashSharePassword("K7QM-2XPA-9RTF-HD4W")
+	shareToken := "managedphoto"
+	expectManagedWatchRow(mock, shareToken, "Sleep check-in", &password, nil)
+	expectViewRecording(mock, "vid-1")
+	expectManagedSummary(mock, nil)
+	expectCreatorPhoto(mock, []byte{0xff, 0xd8, 0xff})
+
+	handler := NewHandler(mock, &mockStorage{downloadURL: "https://s3.example.com/video.webm"}, testBaseURL, 0, 0, 0, 0, testHMACSecret, false)
+	req := managedWatchRequest(shareToken)
+	req.AddCookie(&http.Cookie{Name: watchCookieName(shareToken), Value: signWatchCookie(testHMACSecret, shareToken, password)})
+	body := serveWatchPage(handler, req).Body.String()
+
+	if !strings.Contains(body, `<img class="video-meta-avatar" src="data:image/jpeg;base64,/9j/" alt=""`) {
+		t.Error("expected the staff photo inline beside the name")
+	}
+	if strings.Contains(body, `<span class="video-meta-avatar">`) {
+		t.Error("the photo replaces the initials")
+	}
+	waitAndCheckExpectations(t, mock)
+}
+
+func TestStaffInitials_SkipsTitle(t *testing.T) {
+	for name, want := range map[string]string{"Dr Jane Smith": "JS", "dr. jane smith": "JS", "Prof Lee": "L", "Dr": "D", "Drew Smith": "DS", "MPD staff": "MS"} {
+		if got := staffInitials(name); got != want {
+			t.Errorf("staffInitials(%q) = %q, want %q", name, got, want)
+		}
+	}
+	if got := initials("Dr Jane Smith"); got != "DS" {
+		t.Errorf("unmanaged pages keep SendRec's initials, got %q", got)
+	}
 }
 
 func TestWatchPage_UnmanagedKeepsSendRecPages(t *testing.T) {
@@ -200,8 +273,8 @@ func assertManagedLinkUnavailable(t *testing.T, published bool, deleted, expires
 	const shareToken = "unavailable1"
 	expectState := func() {
 		mock.ExpectQuery(`SELECT s.published,s.deleted_at`).WithArgs(shareToken).WillReturnRows(
-			pgxmock.NewRows([]string{"published", "deleted_at", "share_password", "email_gate_enabled", "share_expires_at"}).
-				AddRow(published, deleted, (*string)(nil), false, expires))
+			pgxmock.NewRows([]string{"published", "deleted_at", "share_password", "email_gate_enabled", "share_expires_at", "access_mode", "current_legacy"}).
+				AddRow(published, deleted, (*string)(nil), false, expires, "password_required", false))
 	}
 	router := chi.NewRouter()
 	router.With(handler.MPDPublicAccess).Get("/watch/{shareToken}", func(http.ResponseWriter, *http.Request) { t.Error("an unavailable link was served") })

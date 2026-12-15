@@ -33,6 +33,7 @@ type Pinger interface {
 type Config struct {
 	MPD                       mpd.Config
 	MPDService                video.MPDServiceConfig
+	MPDImport                 video.MPDImportConfig
 	Readiness                 http.Handler
 	DB                        database.DBTX
 	Pinger                    Pinger
@@ -106,6 +107,9 @@ type Server struct {
 	version             string
 }
 
+// videoRate is the /api/videos bucket's refill a second. Tests make it negligible.
+var videoRate = 2.0
+
 func New(cfg Config) *Server {
 	r := chi.NewRouter()
 	r.Use(slogMiddleware)
@@ -148,6 +152,7 @@ func New(cfg Config) *Server {
 		}
 		s.videoHandler = video.NewHandler(cfg.DB, cfg.Storage, baseURL, cfg.MaxUploadBytes, cfg.MaxVideosPerMonth, cfg.MaxVideoDurationSeconds, cfg.MaxPlaylists, jwtSecret, secureCookies)
 		s.videoHandler.SetMaxOrgsOwned(cfg.MaxWorkspaces)
+		s.videoHandler.SetMPDWatchShare(cfg.MPDService.WatchShare)
 		if cfg.CommentNotifier != nil {
 			s.videoHandler.SetCommentNotifier(cfg.CommentNotifier)
 		}
@@ -453,7 +458,7 @@ func (s *Server) routes() {
 			}
 		})
 
-		s.videoLimiter = ratelimit.NewLimiter(2, 10)
+		s.videoLimiter = ratelimit.NewLimiter(videoRate, 10)
 		videoLimiter := s.videoLimiter
 		s.router.Route("/api/videos", func(r chi.Router) {
 			r.Use(videoLimiter.Middleware)

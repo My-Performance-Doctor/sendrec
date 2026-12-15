@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	// The Alpine images ship no zoneinfo; the staff preview dates recordings in the clinic's zone.
+	_ "time/tzdata"
 
 	"github.com/sendrec/sendrec/internal/database"
 	"github.com/sendrec/sendrec/internal/email"
@@ -203,9 +205,28 @@ func main() {
 		log.Fatal("invalid managed event configuration")
 	}
 	go eventWorker.Run(cleanupCtx)
-	serviceConfig := video.MPDServiceConfig{Enabled: strictBool("MPD_SERVICE_ENABLED", false), WorkspaceID: os.Getenv("MPD_WORKSPACE_ID"), TenantID: os.Getenv("MPD_TENANT_ID"), TokenHashes: splitConfigured("MPD_SERVICE_TOKEN_HASHES"), RequirePassword: strictBool("MPD_REQUIRE_PASSWORD", true)}
+	serviceConfig := video.MPDServiceConfig{
+		Enabled:                      strictBool("MPD_SERVICE_ENABLED", false),
+		WorkspaceID:                  os.Getenv("MPD_WORKSPACE_ID"),
+		TenantID:                     os.Getenv("MPD_TENANT_ID"),
+		TokenHashes:                  splitConfigured("MPD_SERVICE_TOKEN_HASHES"),
+		LegacyPublicationTokenHashes: splitConfigured("MPD_LEGACY_PUBLICATION_TOKEN_HASHES"),
+		ProcessingProgress:           strictBool("MPD_PROCESSING_PROGRESS_ENABLED", false),
+		WatchShare:                   strictBool("MPD_WATCH_SHARE_ENABLED", false),
+	}
+	// The staff preview dates recordings in the clinic's zone, as Staff OS lists them.
+	clinicZone, err := time.LoadLocation(getEnv("MPD_CLINIC_TIMEZONE", video.DefaultClinicZone))
+	if err != nil {
+		log.Fatalf("invalid MPD_CLINIC_TIMEZONE: %v", err)
+	}
+	serviceConfig.ClinicZone = clinicZone
 	video.SetMPDPatientPages(serviceConfig.Enabled)
 	video.SetBrandFontDir(os.Getenv("BRAND_FONT_DIR"))
+	importConfig := video.MPDImportConfig{TokenHashes: splitConfigured("MPD_IMPORT_TOKEN_HASHES"), OwnerUserID: os.Getenv("MPD_IMPORT_OWNER_USER_ID"), WorkspaceID: os.Getenv("MPD_WORKSPACE_ID")}
+	if (len(importConfig.TokenHashes) == 0) != (importConfig.OwnerUserID == "") ||
+		(importConfig.OwnerUserID != "" && importConfig.WorkspaceID == "") {
+		log.Fatal("MPD_IMPORT_TOKEN_HASHES and MPD_IMPORT_OWNER_USER_ID must be set together, with MPD_WORKSPACE_ID")
+	}
 	if serviceConfig.Enabled && (serviceConfig.WorkspaceID == "" || serviceConfig.TenantID == "" || len(serviceConfig.TokenHashes) == 0) {
 		log.Fatal("managed service configuration incomplete")
 	}
@@ -214,7 +235,7 @@ func main() {
 		log.Fatal("managed identity requires workspace and tenant bindings")
 	}
 	srv := server.New(server.Config{
-		MPD: identityConfig, MPDService: serviceConfig,
+		MPD: identityConfig, MPDService: serviceConfig, MPDImport: importConfig,
 		Readiness:                 readiness.Checker{Database: db.Ping, Storage: store.Check, Workers: monitor.WorkersProbe},
 		DB:                        db.Pool,
 		Pinger:                    db,
@@ -291,12 +312,14 @@ func main() {
 	video.StartCleanupLoop(cleanupCtx, db.Pool, store, 10*time.Minute)
 
 	if getEnv("TRANSCRIPTION_ENABLED", "false") == "true" {
-		transcriber, err := video.NewTranscriberFromEnv()
+		transcriber, err := video.NewTranscriberFromEnv(store)
 		if err != nil {
 			slog.Error("transcriber configuration invalid", "error", err)
 			os.Exit(1)
 		}
-		video.StartTranscriptionWorker(cleanupCtx, db.Pool, store, transcriber, 5*time.Second, aiEnabled)
+		// Transcriptions run at once in this process. Local Whisper runs one.
+		concurrency := int(getEnvInt64("MAX_CONCURRENT_TRANSCRIPTIONS", video.DefaultTranscriptionConcurrency))
+		video.StartTranscriptionWorker(video.TranscriptionContext(cleanupCtx), db.Pool, store, transcriber, 5*time.Second, concurrency, aiEnabled)
 	}
 	video.StartSummaryWorker(cleanupCtx, db.Pool, aiClient, 10*time.Second)
 	video.StartDocumentWorker(cleanupCtx, db.Pool, aiClient, 10*time.Second)
@@ -335,11 +358,18 @@ func main() {
 	<-shutdownCh
 	slog.Info("shutting down")
 
-	// First, while the database is surely reachable: ECS allows 30 seconds
-	// before it kills the task.
+	// First, while the database is surely reachable: the task definition's
+	// stopTimeout gives shutdown 60 seconds before ECS kills the task.
 	requeueCtx, requeueCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	video.RequeueInFlightTranscription(requeueCtx, db.Pool)
 	requeueCancel()
+	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	video.ReleaseInFlightEncodes(releaseCtx, db.Pool)
+	releaseCancel()
+	// Then stop the running transcripts so their provider's cleanup deletes
+	// the staged audio and jobs before the task goes. At most 5 + 5 + 12 s, then
+	// the 10 s HTTP drain, inside the 60 s stop timeout.
+	video.StopTranscription(12 * time.Second)
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -79,6 +79,10 @@ func (s *memStorage) GenerateDownloadURL(_ context.Context, key string, _ time.D
 	return "https://storage.test/" + key, nil
 }
 
+func (s *memStorage) GenerateDownloadURLNoStore(ctx context.Context, key string, expiry time.Duration) (string, error) {
+	return s.GenerateDownloadURL(ctx, key, expiry)
+}
+
 func (s *memStorage) snapshot() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

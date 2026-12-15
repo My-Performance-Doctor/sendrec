@@ -203,12 +203,13 @@ func TestCleanupExpiresOnlyEphemeralCredentials(t *testing.T) {
 		exec(`INSERT INTO mpd_preview_handoffs(token_hash,video_id,media_version,session_id,origin,nonce,expires_at) VALUES($1,$2,1,$3,'https://recorder.example','nonce',now()+$4::interval)`, state, videoID, live, duration)
 		exec(`INSERT INTO mpd_preview_sessions(token_hash,video_id,media_version,session_id,expires_at) VALUES($1,$2,1,$3,now()+$4::interval)`, state, videoID, live, duration)
 		exec(`INSERT INTO mpd_playback_sessions(video_id,media_version,viewer_class,expires_at) VALUES($1,1,'anonymous',now()+$2::interval)`, videoID, duration)
+		exec(`INSERT INTO mpd_playback_tokens(token_hash,video_id,media_version,tenant_id,workspace_id,issued_at,expires_at) VALUES($1,$2,1,$3,$4,now()-interval '2 hours',now()+$5::interval)`, state, videoID, tenantID, orgID, duration)
 	}
 	exec(`INSERT INTO mpd_playback_facts(session_id,video_id,media_version) VALUES($1,$2,1)`, tenantID, videoID)
 	if e = CleanupExpired(ctx, db, 1); e != nil {
 		t.Fatal(e)
 	}
-	for _, table := range []string{"mpd_login_transactions", "mpd_login_handoffs", "mpd_preview_handoffs", "mpd_preview_sessions", "mpd_playback_sessions"} {
+	for _, table := range []string{"mpd_login_transactions", "mpd_login_handoffs", "mpd_preview_handoffs", "mpd_preview_sessions", "mpd_playback_sessions", "mpd_playback_tokens"} {
 		var count int
 		if e = db.QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&count); e != nil || count != 2 {
 			t.Fatalf("%s batch count:%d %v", table, count, e)
@@ -217,7 +218,7 @@ func TestCleanupExpiresOnlyEphemeralCredentials(t *testing.T) {
 	if e = CleanupExpired(ctx, db, 10); e != nil {
 		t.Fatal(e)
 	}
-	for _, table := range []string{"mpd_login_transactions", "mpd_login_handoffs", "mpd_preview_handoffs", "mpd_preview_sessions", "mpd_playback_sessions", "mpd_sessions", "mpd_external_identities", "mpd_identity_audit", "mpd_playback_facts"} {
+	for _, table := range []string{"mpd_login_transactions", "mpd_login_handoffs", "mpd_preview_handoffs", "mpd_preview_sessions", "mpd_playback_sessions", "mpd_playback_tokens", "mpd_sessions", "mpd_external_identities", "mpd_identity_audit", "mpd_playback_facts"} {
 		var count int
 		if e = db.QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&count); e != nil || count != 1 {
 			t.Fatalf("%s retained count:%d %v", table, count, e)

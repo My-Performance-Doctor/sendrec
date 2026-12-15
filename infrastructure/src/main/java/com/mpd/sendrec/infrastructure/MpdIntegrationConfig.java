@@ -15,9 +15,25 @@ final class MpdIntegrationConfig {
     environment.put("MPD_SERVICE_ENABLED", "false");
     environment.put("MPD_EVENTS_ENABLED", "false");
     environment.put("MPD_REQUIRE_PASSWORD", "true");
-    Object activate = scope.getNode().tryGetContext("activateMpdIntegration");
-    if (activate == null || "false".equals(activate.toString())) return;
-    if (!"true".equals(activate.toString())) throw new IllegalArgumentException("activateMpdIntegration must be true or false");
+    // `mpdProcessingProgress` adds processing (conversion and transcript state, with the conversion
+    // percent) to the MPD metadata response. Per-step retry is served whenever the integration is
+    // active, whatever this says. An active deploy must state it, true or false, so a deploy that
+    // leaves it out cannot quietly turn it off or change the application task definition.
+    boolean active = isActive(scope);
+    boolean progress = requiredSwitch(scope, active, "mpdProcessingProgress");
+    environment.put("MPD_PROCESSING_PROGRESS_ENABLED", String.valueOf(progress));
+    // `mpdWatchShare` sends video.playback_progress and adds watchedShare to
+    // video.playback_completed (MPD-460). An mpd-api that does not know them rejects the event,
+    // so it is required in the same way and stays off until the receiving mpd-api accepts both.
+    boolean watchShare = requiredSwitch(scope, active, "mpdWatchShare");
+    environment.put("MPD_WATCH_SHARE_ENABLED", String.valueOf(watchShare));
+    Object legacyPublication = scope.getNode().tryGetContext("mpdLegacyPublication");
+    boolean legacyEnabled = legacyPublication != null && requiredSwitch(scope, active, "mpdLegacyPublication");
+    if (!active) {
+      if (scope.getNode().tryGetContext("mpdImportOwnerUserId") != null)
+        throw new IllegalArgumentException("mpdImportOwnerUserId needs activateMpdIntegration=true");
+      return;
+    }
     String secretArn = required(scope, "mpdIntegrationSecretArn");
     if (!secretArn.matches("arn:aws:secretsmanager:ap-southeast-2:" + scope.getAccount() + ":secret:[A-Za-z0-9/_+=.@-]+"))
       throw new IllegalArgumentException("MPD integration secret must be explicitly supplied in the target account and region");
@@ -29,9 +45,43 @@ final class MpdIntegrationConfig {
     for (String name : List.of("MPD_COGNITO_CLIENT_SECRET", "MPD_SESSION_ENCRYPTION_KEY", "MPD_SERVICE_TOKEN_HASHES", "MPD_EVENT_SIGNING_KEY")) {
       secrets.put(name, Secret.fromSecretsManager(secret, name));
     }
+    if (legacyEnabled) {
+      secrets.put("MPD_LEGACY_PUBLICATION_TOKEN_HASHES", Secret.fromSecretsManager(secret, "MPD_LEGACY_PUBLICATION_TOKEN_HASHES"));
+    }
     environment.put("MPD_IDENTITY_ENABLED", "true");
     environment.put("MPD_SERVICE_ENABLED", "true");
     environment.put("MPD_EVENTS_ENABLED", "true");
+    // SNDR-1's operator import: on only when a deploy names the SendRec user that owns the
+    // imports, and then its token verifiers come from the same integration secret.
+    Object owner = scope.getNode().tryGetContext("mpdImportOwnerUserId");
+    if (owner != null) {
+      if (!owner.toString().matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+        throw new IllegalArgumentException("mpdImportOwnerUserId must be a SendRec user id");
+      environment.put("MPD_IMPORT_OWNER_USER_ID", owner.toString());
+      secrets.put("MPD_IMPORT_TOKEN_HASHES", Secret.fromSecretsManager(secret, "MPD_IMPORT_TOKEN_HASHES"));
+    }
+  }
+
+  /** Whether the MPD integration is active; anything but true or false is refused. */
+  private static boolean isActive(Stack scope) {
+    Object activate = scope.getNode().tryGetContext("activateMpdIntegration");
+    if (activate == null || "false".equals(activate.toString())) return false;
+    if (!"true".equals(activate.toString())) throw new IllegalArgumentException("activateMpdIntegration must be true or false");
+    return true;
+  }
+
+  /** A true or false setting every active deploy must state; a dormant one may only say false. */
+  private static boolean requiredSwitch(Stack scope, boolean active, String name) {
+    Object value = scope.getNode().tryGetContext(name);
+    if (value != null && !"true".equals(value.toString()) && !"false".equals(value.toString()))
+      throw new IllegalArgumentException(name + " must be true or false");
+    if (!active) {
+      if ("true".equals(String.valueOf(value)))
+        throw new IllegalArgumentException(name + " needs activateMpdIntegration=true");
+      return false;
+    }
+    if (value == null) throw new IllegalArgumentException("Missing activation setting " + name + " (true or false)");
+    return "true".equals(value.toString());
   }
 
   /**
@@ -39,8 +89,7 @@ final class MpdIntegrationConfig {
    * recordings bucket, so the bucket CORS rule must list them. Empty while the integration is dormant.
    */
   static List<String> browserOrigins(Stack scope) {
-    Object activate = scope.getNode().tryGetContext("activateMpdIntegration");
-    if (activate == null || !"true".equals(activate.toString())) return List.of();
+    if (!isActive(scope)) return List.of();
     List<String> origins = new ArrayList<>();
     for (String raw : required(scope, "MPD_ALLOWED_ORIGINS").split(",")) {
       String origin = raw.trim();

@@ -88,7 +88,8 @@ func (h *Handler) dispatchVideoReadyIfReady(ctx context.Context, videoID string)
 	var userID, shareToken string
 	var duration int
 	if err := h.db.QueryRow(ctx,
-		`SELECT user_id, share_token, duration FROM videos WHERE id = $1 AND status = 'ready'`, videoID,
+		`SELECT user_id, share_token, duration FROM videos WHERE id = $1 AND status = 'ready'
+		  AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=videos.id)`, videoID,
 	).Scan(&userID, &shareToken, &duration); err != nil {
 		return
 	}

@@ -13,6 +13,7 @@ func (h *Handler) loadPlaylistVideos(ctx context.Context, playlistID string) ([]
 		 FROM playlist_videos pv
 		 JOIN videos v ON v.id = pv.video_id AND v.status IN ('ready', 'processing')
 		 WHERE pv.playlist_id = $1
+		   AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=v.id)
 		 ORDER BY pv.position, v.created_at`,
 		playlistID,
 	)

@@ -540,13 +540,13 @@ func (h *Handler) Trim(w http.ResponseWriter, r *http.Request) {
 	where, args := orgRowFilter(r.Context(), videoID, nil, "")
 	var duration int
 	var fileKey string
-	var shareToken string
+	var assetStem string
 	var status string
 	var contentType string
 	var videoOwnerID string
 	err := h.db.QueryRow(r.Context(),
-		`SELECT duration, file_key, share_token, status, content_type, user_id FROM videos WHERE `+where, args...,
-	).Scan(&duration, &fileKey, &shareToken, &status, &contentType, &videoOwnerID)
+		`SELECT duration, file_key, `+recordingAssetStem+`, status, content_type, user_id FROM videos WHERE `+where, args...,
+	).Scan(&duration, &fileKey, &assetStem, &status, &contentType, &videoOwnerID)
 	if err != nil {
 		httputil.WriteError(w, http.StatusNotFound, "video not found")
 		return
@@ -586,7 +586,7 @@ func (h *Handler) Trim(w http.ResponseWriter, r *http.Request) {
 		// a normalisation, so it gets the same deadline as the other encodes.
 		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), editVersionKey{}, acceptedVersion), encodeTimeout(duration))
 		defer cancel()
-		TrimVideoAsync(ctx, h.db, h.storage, videoID, fileKey, thumbnailFileKey(videoOwnerID, shareToken), contentType, req.StartSeconds, req.EndSeconds)
+		TrimVideoAsync(ctx, h.db, h.storage, videoID, fileKey, thumbnailFileKey(videoOwnerID, assetStem), contentType, req.StartSeconds, req.EndSeconds)
 	}()
 
 	w.WriteHeader(http.StatusAccepted)

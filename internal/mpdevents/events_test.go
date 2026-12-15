@@ -487,7 +487,18 @@ func TestReceiverCommitLostResponseAndReorderedReplay(t *testing.T) {
 }
 
 func TestContractFixturesMatchProducer(t *testing.T) {
-	raw, err := os.ReadFile("testdata/events.json")
+	fixturesMatch(t, "testdata/events.json", false, "MPD_EVENT_CONFORMANCE_OUTPUT")
+}
+
+// With the watched-share setting on, the producer adds playback_progress and
+// watchedShare on playback_completed (MPD-460).
+func TestWatchShareFixturesMatchProducer(t *testing.T) {
+	fixturesMatch(t, "testdata/events_watch_share.json", true, "MPD_WATCH_SHARE_CONFORMANCE_OUTPUT")
+}
+
+func fixturesMatch(t *testing.T, file string, watchShare bool, outputEnv string) {
+	t.Helper()
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,12 +512,18 @@ func TestContractFixturesMatchProducer(t *testing.T) {
 	id := video(t, db, user, org, "ready")
 	exec(t, db, `UPDATE videos SET transcript_generation=2,transcript_published_generation=2,transcript_status='ready',transcript_key='synthetic.vtt' WHERE id=$1`, id)
 	exec(t, db, `UPDATE mpd_video_state SET published=true,published_at=now() WHERE video_id=$1`, id)
+	exec(t, db, `UPDATE videos SET duration=1 WHERE id=$1`, id)
 	for _, preview := range []bool{false, true} {
 		s, err := NewSession(ctx, db, id, preview)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err = Accept(ctx, db, id, Progress{SessionID: s.ID, Playing: true, CurrentTime: 0.5, ElapsedMilliseconds: 500}); err != nil {
+			t.Fatal(err)
+		}
+		// A one-second video played to 80% completes the anonymous session; a preview never does.
+		exec(t, db, `WITH f AS (UPDATE mpd_playback_facts SET occurred_at=occurred_at-interval '1 second' WHERE session_id=$1 RETURNING video_id) UPDATE mpd_video_watch SET grown_at=grown_at-interval '1 second' WHERE video_id IN (SELECT video_id FROM f)`, s.ID)
+		if _, err = Played(ctx, db, id, Progress{SessionID: s.ID, Playing: true, CurrentTime: 0.8, ElapsedMilliseconds: 800}, watchShare); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -544,7 +561,7 @@ func TestContractFixturesMatchProducer(t *testing.T) {
 		event["eventId"] = match["eventId"]
 		event["videoId"] = match["videoId"]
 		event["occurredAt"] = match["occurredAt"]
-		if event["eventType"] == "video.playback_started" {
+		if event["eventType"] == "video.playback_started" || event["eventType"] == "video.playback_completed" {
 			event["data"].(map[string]any)["playbackSessionId"] = match["data"].(map[string]any)["playbackSessionId"]
 		}
 		want, _ := json.Marshal(match)
@@ -561,7 +578,7 @@ func TestContractFixturesMatchProducer(t *testing.T) {
 	}
 	// Optional local handoff validates actual emitted bytes in the consumer's
 	// runtime without making the Go suite depend on another repository.
-	if output := os.Getenv("MPD_EVENT_CONFORMANCE_OUTPUT"); output != "" {
+	if output := os.Getenv(outputEnv); output != "" {
 		body, _ := json.MarshalIndent(emitted, "", "  ")
 		if err = os.WriteFile(output, body, 0600); err != nil {
 			t.Fatal(err)

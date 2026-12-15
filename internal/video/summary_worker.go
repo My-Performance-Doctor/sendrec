@@ -188,7 +188,7 @@ func processNextTitleSuggestion(ctx context.Context, db database.DBTX, ai *AICli
 	); err != nil {
 		slog.Error("title-suggestion: failed to save", "video_id", videoID, "error", err)
 	} else {
-		slog.Info("title-suggestion: suggested title", "video_id", videoID, "suggested_title", suggestedTitle)
+		slog.Info("title-suggestion: saved", "video_id", videoID)
 	}
 }
 

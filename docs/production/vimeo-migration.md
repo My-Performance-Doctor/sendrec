@@ -38,19 +38,22 @@ SendRec has no import path today. Staff sessions can create and upload one video
 - is authorised by a dedicated service token scope, not a staff session;
 - is idempotent on the Vimeo ID, so a rerun never creates a second video.
 
+The import exists as of SNDR-1 (OpenSpec `add-vimeo-import`): `POST /api/integrations/mpd/imports` takes a Vimeo id, recording date and duration, and turns the file the download job wrote to `imports/vimeo/<id>.mp4` into one ready, unpublished managed video owned by a dedicated import account, with no transcript. It is idempotent on the Vimeo id and off until a deploy names the owner with `mpdImportOwnerUserId` and the integration secret holds `MPD_IMPORT_TOKEN_HASHES`.
+
 mpd-api needs a matching change that attaches each imported video to its existing report and patient without a new claim or report, sets its link password and publishes it. Matching is by Vimeo ID only, never by title, date or thumbnail.
 
 Transcripts: whole-library transcription on two tasks would take a long time over hours of video. The recommended default is to import without transcripts and add captions later for videos staff ask for. Decide once the inventory gives total hours.
 
-Passwords: SendRec refuses to publish a managed video without one (`MPD_REQUIRE_PASSWORD=true`). Where a video already has a link password, the same one is set on SendRec, so patients who know it can still watch. Where it has none, a new one is generated and staff send it with the new link.
+Keep the existing password for protected Vimeo links. For the approved legacy cohort, the operator can request `legacy_link_only` with positive Vimeo `unlisted` evidence and the exact import binding. Hold sources with missing or different privacy evidence. Use the operator contract in OpenSpec `legacy-link-only-access` after the matching mpd-api code is deployed. Ordinary SendRec publication requires a password.
 
 ## 4. Check every link and password
 
 Before any link switches, an automated check runs over every imported video:
 
-- the watch page refuses access without the password and with a wrong one, and accepts the right one;
+- for a protected recording, the watch page refuses a missing or wrong password and accepts the right one;
+- for an admitted legacy recording, renew without opening the watch page, check the exact media version, and confirm the verifier creates no view or event;
 - the media answers a range request with 206, and its duration matches the manifest within a second;
-- the embed URL loads under the same password rules;
+- the embed URL follows the same recording access policy;
 - captions return a non-empty VTT where a transcript was made;
 - the SendRec video belongs to the managed workspace and is attached to the right report.
 

@@ -44,7 +44,9 @@ class SendRecStackTest {
         "BucketEncryption", Match.anyValue())))));
     template.hasResourceProperties("AWS::S3::Bucket", Map.of("VersioningConfiguration", Match.absent()));
     template.hasResourceProperties("AWS::S3::Bucket", Map.of("LifecycleConfiguration", Map.of("Rules", List.of(Map.of("Id", "ExpireOldVersions", "Status", "Enabled",
-        "NoncurrentVersionExpiration", Map.of("NoncurrentDays", 30), "AbortIncompleteMultipartUpload", Map.of("DaysAfterInitiation", 7))))));
+        "NoncurrentVersionExpiration", Map.of("NoncurrentDays", 30), "AbortIncompleteMultipartUpload", Map.of("DaysAfterInitiation", 7)),
+        Map.of("Id", "ExpireTranscriptionStaging", "Status", "Enabled", "Prefix", "transcribe/", "ExpirationInDays", 1, "NoncurrentVersionExpiration", Map.of("NoncurrentDays", 1)),
+            Map.of("Id", "RemoveTranscriptionDeleteMarkers", "Status", "Enabled", "Prefix", "transcribe/", "ExpiredObjectDeleteMarker", true)))));
     template.hasResource("AWS::RDS::DBInstance", Match.objectLike(Map.of("DeletionPolicy", "Retain", "Properties", Match.objectLike(Map.of(
         "StorageEncrypted", true, "PubliclyAccessible", false, "DBName", "sendrec",
         "EngineVersion", "18.6", "AllowMajorVersionUpgrade", true, "BackupRetentionPeriod", 7)))));
@@ -86,22 +88,26 @@ class SendRecStackTest {
     template.hasResourceProperties("AWS::CloudFront::Function", Map.of("FunctionCode", Match.stringLikeRegexp("192\\.0\\.2\\.10")));
     assertThrows(IllegalArgumentException.class, () -> stack(Map.of("bootstrap", "false", "bootstrapCidr", "0.0.0.0/0")));
   }
-  @Test void productionIsIsolatedImmutableAndUnactivated() {
+  @Test void productionIsIsolatedImmutableAndRunsItsStatedCount() {
     SendRecStack stack = production(Map.of());
     Template template = Template.fromStack(stack);
-    template.hasResourceProperties("AWS::ECS::Service", Map.of("DesiredCount", 0, "DeploymentConfiguration", Match.objectLike(Map.of(
+    template.hasResourceProperties("AWS::ECS::Service", Map.of("DesiredCount", 2, "DeploymentConfiguration", Match.objectLike(Map.of(
         "MinimumHealthyPercent", 100, "MaximumPercent", 200, "DeploymentCircuitBreaker", Map.of("Enable", true, "Rollback", true)))));
     template.hasResourceProperties("AWS::RDS::DBInstance", Map.of("DBInstanceClass", "db.t4g.small", "MultiAZ", true, "BackupRetentionPeriod", 35,
         "StorageEncrypted", true, "PubliclyAccessible", false, "DeletionProtection", true));
-    // Versioning on and nothing expires; only abandoned multipart uploads are cleaned up.
+    // Versioning on and no recording expires; only abandoned multipart uploads and transcription staging are cleaned up.
     template.hasResourceProperties("AWS::S3::Bucket", Map.of("VersioningConfiguration", Map.of("Status", "Enabled"),
         "LifecycleConfiguration", Map.of("Rules", List.of(Map.of("Id", "AbortIncompleteUploads", "Status", "Enabled",
-            "AbortIncompleteMultipartUpload", Map.of("DaysAfterInitiation", 7))))));
+            "AbortIncompleteMultipartUpload", Map.of("DaysAfterInitiation", 7)),
+            Map.of("Id", "ExpireTranscriptionStaging", "Status", "Enabled", "Prefix", "transcribe/", "ExpirationInDays", 1, "NoncurrentVersionExpiration", Map.of("NoncurrentDays", 1)),
+            Map.of("Id", "RemoveTranscriptionDeleteMarkers", "Status", "Enabled", "Prefix", "transcribe/", "ExpiredObjectDeleteMarker", true)))));
     template.hasResourceProperties("AWS::ElasticLoadBalancingV2::TargetGroup", Map.of("HealthCheckPath", "/api/ready"));
     template.resourceCountIs("AWS::ECS::TaskDefinition", 2);
     String allTasks = template.findResources("AWS::ECS::TaskDefinition").toString();
     assertTrue(allTasks.contains("MPD_IDENTITY_ENABLED, Value=false"));
     assertTrue(allTasks.contains("MPD_EVENTS_ENABLED, Value=false"));
+    assertTrue(allTasks.contains("MPD_PROCESSING_PROGRESS_ENABLED, Value=false"));
+    assertTrue(allTasks.contains("MPD_WATCH_SHARE_ENABLED, Value=false"));
     assertFalse(allTasks.contains("MPD_SESSION_ENCRYPTION_KEY"));
     template.hasResourceProperties("AWS::IAM::Policy", Map.of("PolicyDocument", Match.objectLike(Map.of(
         "Statement", Match.arrayWith(List.of(Match.objectLike(Map.of("Action", "ecr:GetAuthorizationToken"))))))));
@@ -145,12 +151,53 @@ class SendRecStackTest {
     Stage.of(stack).synth();
   }
 
+  // MPD-502: a plain deploy reset production from 2 tasks to the template's 0. Production
+  // now states its count on every deploy, and staging names none, so a deploy keeps its count.
+  @Test void productionRequiresItsTaskCountAndStagingKeepsItsOwn() {
+    assertThrows(IllegalArgumentException.class, () -> productionWithContext(Map.of()));
+    for (String bad : List.of("", "five", "-1", "0", "5")) {
+      assertThrows(IllegalArgumentException.class, () -> productionWithContext(Map.of("productionTaskCount", bad)), bad);
+    }
+    for (int count : List.of(1, 2, 4)) {
+      Template.fromStack(productionWithContext(Map.of("productionTaskCount", String.valueOf(count))))
+          .hasResourceProperties("AWS::ECS::Service", Map.of("DesiredCount", count));
+    }
+    // A numeric context value, as cdk.json or a JSON -c gives, works the same way.
+    for (Object numeric : List.<Object>of(2, 2.0)) {
+      Template.fromStack(productionWithContext(Map.of("productionTaskCount", numeric)))
+          .hasResourceProperties("AWS::ECS::Service", Map.of("DesiredCount", 2));
+    }
+    for (Object bad : List.<Object>of(2.5, 0, 5)) {
+      assertThrows(IllegalArgumentException.class, () -> productionWithContext(Map.of("productionTaskCount", bad)), String.valueOf(bad));
+    }
+    Template.fromStack(stack(Map.of())).hasResourceProperties("AWS::ECS::Service", Map.of("DesiredCount", Match.absent()));
+  }
+
+  // Alarm math metrics are emitted in a fixed order, so an unchanged alarm does not
+  // show up as modified on every deploy.
+  @Test void alarmMetricsKeepAFixedOrder() {
+    Map<String, Map<String, Object>> alarms = Template.fromStack(production(Map.of())).findResources("AWS::CloudWatch::Alarm");
+    int checked = 0;
+    for (var alarm : alarms.entrySet()) {
+      @SuppressWarnings("unchecked")
+      Map<String, Object> properties = (Map<String, Object>) alarm.getValue().get("Properties");
+      Object metrics = properties.get("Metrics");
+      if (!(metrics instanceof List<?> list)) continue;
+      List<Object> ids = new java.util.ArrayList<>();
+      for (Object metric : list) ids.add(((Map<?, ?>) metric).get("Id"));
+      if (!ids.contains("desired")) continue;
+      assertTrue(ids.indexOf("desired") < ids.indexOf("signal"), alarm.getKey() + " lists signal before desired: " + ids);
+      checked++;
+    }
+    assertTrue(checked >= 5, "expected the application alarms' metric math, checked " + checked);
+  }
+
   @Test void controlledStagingHasSingleMigrationAndDisabledIntegration() {
     String image = "537421187871.dkr.ecr.ap-southeast-2.amazonaws.com/sendrec@sha256:" + "a".repeat(64);
     Template template = Template.fromStack(stack(Map.of("releaseImage", image)));
     template.resourceCountIs("AWS::ECS::TaskDefinition", 2);
     template.hasResourceProperties("AWS::RDS::DBInstance", Map.of("BackupRetentionPeriod", 7, "MultiAZ", false));
-    template.hasResourceProperties("AWS::ECS::Service", Map.of("DesiredCount", 1));
+    template.hasResourceProperties("AWS::ECS::Service", Map.of("DesiredCount", Match.absent()));
     template.hasResourceProperties("AWS::ElasticLoadBalancingV2::TargetGroup", Map.of("HealthCheckPath", "/api/ready"));
     String tasks = template.findResources("AWS::ECS::TaskDefinition").toString();
     assertTrue(tasks.contains("MIGRATIONS_MODE, Value=only"));
@@ -158,6 +205,59 @@ class SendRecStackTest {
     assertTrue(tasks.contains("MPD_IDENTITY_ENABLED, Value=false"));
     assertThrows(IllegalArgumentException.class, () -> stack(Map.of("releaseImage", image.replace("@sha256:" + "a".repeat(64), ":latest"))));
     assertThrows(IllegalArgumentException.class, () -> stack(Map.of("activateMpdIntegration", "true")));
+  }
+
+  // MPD-592: the app runs with MIGRATIONS_MODE=skip, so a controlled release migrates inside the
+  // stack deploy, once the database exists and before the service moves.
+  @Test void controlledReleasesMigrateOnceBeforeTheServiceMoves() {
+    String image = "537421187871.dkr.ecr.ap-southeast-2.amazonaws.com/sendrec@sha256:" + "a".repeat(64);
+    Template template = Template.fromStack(stack(Map.of("releaseImage", image)));
+    Map<String, Map<String, Object>> runs = template.findResources("Custom::MigrationRun");
+    assertEquals(1, runs.size());
+    String run = runs.keySet().iterator().next();
+    Map<?, ?> properties = (Map<?, ?>) runs.get(run).get("Properties");
+    String migration = template.findResources("AWS::ECS::TaskDefinition", Match.objectLike(Map.of("Properties",
+        Match.objectLike(Map.of("Family", "sendrec-staging-migration"))))).keySet().iterator().next();
+    assertEquals(Map.of("Ref", migration), properties.get("TaskDefinition"));
+    assertEquals("migration", properties.get("Container"));
+    assertEquals(2, ((List<?>) properties.get("Subnets")).size());
+    assertEquals(1, ((List<?>) properties.get("SecurityGroups")).size());
+    String database = template.findResources("AWS::RDS::DBInstance").keySet().iterator().next();
+    assertTrue(((List<?>) runs.get(run).get("DependsOn")).contains(database));
+    Map<String, Object> service = template.findResources("AWS::ECS::Service").values().iterator().next();
+    assertTrue(((List<?>) service.get("DependsOn")).contains(run), "the service waits for the migration");
+    // Inline code, so a deploy publishes no file assets, with the Lambda's longest timeout.
+    template.hasResourceProperties("AWS::Lambda::Function", Map.of("Handler", "index.handler", "Runtime", "python3.13",
+        "Timeout", 900, "Code", Map.of("ZipFile", Match.stringLikeRegexp("def handler"))));
+    // It may start only the migration definition, only in its cluster, and read only its own stack.
+    String policies = template.findResources("AWS::IAM::Policy").toString();
+    assertTrue(policies.contains("Action=ecs:RunTask, Condition={ArnEquals={ecs:cluster="), policies);
+    assertTrue(policies.contains("Resource={Ref=" + migration + "}"), policies);
+    assertTrue(policies.contains("Action=cloudformation:DescribeStacks, Effect=Allow, Resource={Ref=AWS::StackId}"), policies);
+    assertTrue(policies.contains("Action=iam:PassRole"), policies);
+    // The task's roles exist first; one answer only, within 16 minutes, and no Lambda retry.
+    for (String role : List.of("MigrationTaskDefinitionExecutionRole", "MigrationTaskDefinitionTaskRole")) {
+      assertTrue(runs.get(run).get("DependsOn").toString().contains(role), runs.get(run).get("DependsOn").toString());
+    }
+    assertEquals("960", properties.get("ServiceTimeout"));
+    template.hasResourceProperties("AWS::Lambda::EventInvokeConfig", Map.of("MaximumRetryAttempts", 0));
+    // A deploy that builds the image locally runs migrations in the app, as before.
+    Template.fromStack(stack(Map.of())).resourceCountIs("Custom::MigrationRun", 0);
+  }
+
+  @Test void aStageMayNameItsNetworkInsteadOfALookupButOnlyInFull() {
+    Map<String, Object> network = Map.of("vpcAvailabilityZones", "ap-southeast-2a,ap-southeast-2b",
+        "vpcPrivateSubnetIds", "subnet-0a,subnet-0b", "vpcIsolatedSubnetIds", "subnet-1a,subnet-1b");
+    App app = new App(AppProps.builder().context(network).build());
+    Template template = Template.fromStack(new SendRecStack(app, "SendRecStaging", props, StagingConfig.INSTANCE));
+    template.hasResourceProperties("AWS::ECS::Service", Map.of("NetworkConfiguration", Map.of("AwsvpcConfiguration",
+        Match.objectLike(Map.of("Subnets", List.of("subnet-0a", "subnet-0b"))))));
+    for (String key : SendRecStack.NETWORK_KEYS) {
+      Map<String, Object> partial = new java.util.HashMap<>(network);
+      partial.remove(key);
+      assertThrows(IllegalArgumentException.class, () -> new SendRecStack(new App(AppProps.builder().context(partial).build()),
+          "SendRecStaging", props, StagingConfig.INSTANCE), key);
+    }
   }
 
   private Map<String, Object> activation(String origins) {
@@ -173,7 +273,102 @@ class SendRecStackTest {
         "MPD_EVENT_RECEIVER_URL", "https://api.example.test/webhook",
         "MPD_EVENT_KEY_ID", "synthetic-1"));
     context.put("MPD_ALLOWED_ORIGINS", origins);
+    context.put("mpdProcessingProgress", "false");
+    context.put("mpdWatchShare", "false");
     return context;
+  }
+
+  // MPD-460: the watched-share events are a required deploy setting too, so a deploy cannot send
+  // an mpd-api events it does not accept, nor quietly drop them.
+  @Test void watchShareIsARequiredDeploySetting() {
+    String off = Template.fromStack(stack(activation("https://staff.example.test"))).findResources("AWS::ECS::TaskDefinition").toString();
+    assertTrue(off.contains("MPD_WATCH_SHARE_ENABLED, Value=false"));
+    Map<String, Object> on = activation("https://staff.example.test");
+    on.put("mpdWatchShare", "true");
+    String enabled = Template.fromStack(stack(on)).findResources("AWS::ECS::TaskDefinition").toString();
+    assertTrue(enabled.contains("MPD_WATCH_SHARE_ENABLED, Value=true"));
+    assertFalse(enabled.contains("MPD_WATCH_SHARE_ENABLED, Value=false"));
+    // The two settings are independent.
+    assertTrue(enabled.contains("MPD_PROCESSING_PROGRESS_ENABLED, Value=false"));
+    Map<String, Object> missing = activation("https://staff.example.test");
+    missing.remove("mpdWatchShare");
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> stack(missing)).getMessage().contains("mpdWatchShare"));
+    Map<String, Object> bad = activation("https://staff.example.test");
+    bad.put("mpdWatchShare", "yes");
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> stack(bad)).getMessage().contains("mpdWatchShare must be true or false"));
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdWatchShare", "true"))).getMessage().contains("needs activateMpdIntegration"));
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> stack(Map.of("activateMpdIntegration", "false", "mpdWatchShare", "true"))).getMessage().contains("needs activateMpdIntegration"));
+    String dormant = Template.fromStack(stack(Map.of("activateMpdIntegration", "false", "mpdWatchShare", "false"))).findResources("AWS::ECS::TaskDefinition").toString();
+    assertTrue(dormant.contains("MPD_WATCH_SHARE_ENABLED, Value=false"));
+    Map<String, Object> release = activation("https://staff.example.test");
+    release.put("mpdWatchShare", "true");
+    release.put("releaseImage", "537421187871.dkr.ecr.ap-southeast-2.amazonaws.com/sendrec@sha256:" + "a".repeat(64));
+    for (var entry : Template.fromStack(stack(release)).findResources("AWS::ECS::TaskDefinition").entrySet()) {
+      boolean migration = entry.getKey().startsWith("MigrationTaskDefinition");
+      boolean carries = entry.getValue().toString().contains("MPD_WATCH_SHARE_ENABLED, Value=true");
+      assertEquals(!migration, carries, entry.getKey() + (migration ? " must not" : " must") + " carry the setting");
+    }
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdWatchShare", "FALSE"))).getMessage().contains("must be true or false"));
+  }
+
+  // SNDR-1: the operator import is on only when a deploy names its owner.
+  @Test void theVimeoImportIsOnOnlyWhenADeployNamesItsOwner() {
+    String off = Template.fromStack(stack(activation("https://staff.example.test"))).findResources("AWS::ECS::TaskDefinition").toString();
+    assertFalse(off.contains("MPD_IMPORT"));
+    Map<String, Object> on = activation("https://staff.example.test");
+    on.put("mpdImportOwnerUserId", "11111111-2222-4333-8444-555555555555");
+    String tasks = Template.fromStack(stack(on)).findResources("AWS::ECS::TaskDefinition").toString();
+    assertTrue(tasks.contains("Name=MPD_IMPORT_OWNER_USER_ID, Value=11111111-2222-4333-8444-555555555555"), tasks);
+    assertTrue(tasks.contains("Name=MPD_IMPORT_TOKEN_HASHES"), tasks);
+    on.put("mpdImportOwnerUserId", "not-a-user");
+    assertThrows(IllegalArgumentException.class, () -> stack(on));
+    assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdImportOwnerUserId", "11111111-2222-4333-8444-555555555555")));
+  }
+
+  @Test void legacyPublicationNeedsAnExplicitOperatorSecretBinding() {
+    Map<String, Object> context = activation("https://staff.example.test");
+    String off = Template.fromStack(stack(context)).findResources("AWS::ECS::TaskDefinition").toString();
+    assertFalse(off.contains("MPD_LEGACY_PUBLICATION_TOKEN_HASHES"));
+    context.put("mpdLegacyPublication", true);
+    String on = Template.fromStack(stack(context)).findResources("AWS::ECS::TaskDefinition").toString();
+    assertTrue(on.contains("Name=MPD_LEGACY_PUBLICATION_TOKEN_HASHES"));
+    assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdLegacyPublication", true)));
+    assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdLegacyPublication", "yes")));
+  }
+
+  // An active deploy must state processing progress, so leaving it out can neither turn it off
+  // nor change the application task definition by accident.
+  @Test void processingProgressIsARequiredDeploySetting() {
+    String off = Template.fromStack(stack(activation("https://staff.example.test"))).findResources("AWS::ECS::TaskDefinition").toString();
+    assertTrue(off.contains("MPD_PROCESSING_PROGRESS_ENABLED, Value=false"));
+    Map<String, Object> on = activation("https://staff.example.test");
+    on.put("mpdProcessingProgress", "true");
+    String enabled = Template.fromStack(stack(on)).findResources("AWS::ECS::TaskDefinition").toString();
+    assertTrue(enabled.contains("MPD_PROCESSING_PROGRESS_ENABLED, Value=true"));
+    assertFalse(enabled.contains("MPD_PROCESSING_PROGRESS_ENABLED, Value=false"));
+    Map<String, Object> missing = activation("https://staff.example.test");
+    missing.remove("mpdProcessingProgress");
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> stack(missing)).getMessage().contains("mpdProcessingProgress"));
+    Map<String, Object> bad = activation("https://staff.example.test");
+    bad.put("mpdProcessingProgress", "yes");
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> stack(bad)).getMessage().contains("mpdProcessingProgress must be true or false"));
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdProcessingProgress", "true"))).getMessage().contains("needs activateMpdIntegration"));
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> stack(Map.of("activateMpdIntegration", "false", "mpdProcessingProgress", "true"))).getMessage().contains("needs activateMpdIntegration"));
+    String dormant = Template.fromStack(stack(Map.of("activateMpdIntegration", "false", "mpdProcessingProgress", "false"))).findResources("AWS::ECS::TaskDefinition").toString();
+    assertTrue(dormant.contains("MPD_PROCESSING_PROGRESS_ENABLED, Value=false"));
+    // In a controlled release the application definition carries the value; the migration one does not need it.
+    Map<String, Object> release = activation("https://staff.example.test");
+    release.put("mpdProcessingProgress", "true");
+    release.put("releaseImage", "537421187871.dkr.ecr.ap-southeast-2.amazonaws.com/sendrec@sha256:" + "a".repeat(64));
+    Template released = Template.fromStack(stack(release));
+    released.resourceCountIs("AWS::ECS::TaskDefinition", 2);
+    var definitions = released.findResources("AWS::ECS::TaskDefinition");
+    for (var entry : definitions.entrySet()) {
+      boolean migration = entry.getKey().startsWith("MigrationTaskDefinition");
+      boolean carries = entry.getValue().toString().contains("MPD_PROCESSING_PROGRESS_ENABLED, Value=true");
+      assertEquals(!migration, carries, entry.getKey() + (migration ? " must not" : " must") + " carry the setting");
+    }
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdProcessingProgress", "FALSE"))).getMessage().contains("must be true or false"));
   }
 
   @Test void approvedMpdClientsCanUploadStraightToTheBucket() {
@@ -293,7 +488,56 @@ class SendRecStackTest {
     assertThrows(IllegalArgumentException.class, () -> production(Map.of("productionDatabaseSize", "large")));
   }
 
+  @Test void shutdownHasTimeToHandBackAndCleanUp() {
+    for (SendRecStack stack : List.of(stack(Map.of()), production(Map.of()))) {
+      Template.fromStack(stack).hasResourceProperties("AWS::ECS::TaskDefinition", Map.of("ContainerDefinitions", Match.arrayWith(List.of(
+          Match.objectLike(Map.of("Name", "sendrec", "StopTimeout", 60))))));
+    }
+  }
+
+  @Test void transcriptionProviderIsLocalUnlessAwsIsChosen() {
+    for (SendRecStack local : List.of(stack(Map.of()), production(Map.of()))) {
+      Template template = Template.fromStack(local);
+      template.hasResourceProperties("AWS::ECS::TaskDefinition", Map.of("ContainerDefinitions", Match.arrayWith(List.of(Match.objectLike(Map.of(
+          "Environment", Match.arrayWith(List.of(Map.of("Name", "TRANSCRIPTION_PROVIDER", "Value", "local")))))))));
+      assertFalse(template.toJSON().toString().contains("transcribe:"), "no Transcribe permissions without the aws provider");
+    }
+    for (SendRecStack aws : List.of(stack(Map.of("transcriptionProvider", "aws")), production(Map.of("transcriptionProvider", "aws")))) {
+      Template template = Template.fromStack(aws);
+      template.hasResourceProperties("AWS::ECS::TaskDefinition", Map.of("ContainerDefinitions", Match.arrayWith(List.of(Match.objectLike(Map.of(
+          "Environment", Match.arrayWith(List.of(Map.of("Name", "TRANSCRIPTION_PROVIDER", "Value", "aws"),
+              Map.of("Name", "TRANSCRIPTION_LANGUAGE_CODE", "Value", "en-AU")))))))));
+      var jobs = Match.objectLike(Map.of("Fn::Join", Match.arrayWith(List.of(Match.arrayWith(List.of(
+          Match.stringLikeRegexp(":transcription-job/sendrec-\\*$")))))));
+      // A job may only be started with its output under transcribe/ in the recordings bucket.
+      template.hasResourceProperties("AWS::IAM::Policy", Map.of("PolicyDocument", Match.objectLike(Map.of(
+          "Statement", Match.arrayWith(List.of(Match.objectLike(Map.of(
+              "Action", "transcribe:StartTranscriptionJob", "Effect", "Allow", "Resource", jobs,
+              "Condition", Map.of(
+                  "StringEquals", Map.of("transcribe:OutputBucketName", Match.objectLike(Map.of("Ref", Match.stringLikeRegexp("^Recordings")))),
+                  "StringLike", Map.of("transcribe:OutputKey", "transcribe/*"))))))))));
+      template.hasResourceProperties("AWS::IAM::Policy", Map.of("PolicyDocument", Match.objectLike(Map.of(
+          "Statement", Match.arrayWith(List.of(Match.objectLike(Map.of(
+              "Action", List.of("transcribe:GetTranscriptionJob", "transcribe:DeleteTranscriptionJob"),
+              "Effect", "Allow", "Resource", jobs))))))));
+      // Object calls an AWS service makes for the role are denied outside transcribe/.
+      template.hasResourceProperties("AWS::IAM::Policy", Map.of("PolicyDocument", Match.objectLike(Map.of(
+          "Statement", Match.arrayWith(List.of(Match.objectLike(Map.of(
+              "Action", List.of("s3:GetObject*", "s3:PutObject*"), "Effect", "Deny",
+              "NotResource", Match.objectLike(Map.of("Fn::Join", Match.arrayWith(List.of(Match.arrayWith(List.of(
+                  Match.stringLikeRegexp("/transcribe/\\*$"))))))),
+              "Condition", Map.of("Bool", Map.of("aws:ViaAWSService", "true"))))))))));
+    }
+    assertThrows(IllegalArgumentException.class, () -> stack(Map.of("transcriptionProvider", "openai")));
+  }
+
   private SendRecStack production(Map<String, Object> context) {
+    Map<String, Object> withCount = new java.util.HashMap<>(context);
+    withCount.putIfAbsent("productionTaskCount", "2");
+    return productionWithContext(withCount);
+  }
+
+  private SendRecStack productionWithContext(Map<String, Object> context) {
     App app = new App(AppProps.builder().outdir("build/synthetic-production").context(context).build());
     IVpc vpc = syntheticVpc(app, "ProductionSyntheticNetwork");
     var config = new ProductionConfig("537421187871", "vpc-123abc", "pl-b8a742d1", "synthetic-sendrec-production",

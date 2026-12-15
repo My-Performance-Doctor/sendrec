@@ -19,7 +19,7 @@ func TestDisabledMPDConfigurationPreservesUnpublishedPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			db.ExpectQuery("SELECT s.published,s.deleted_at,v.share_password").WithArgs("synthetic").WillReturnRows(pgxmock.NewRows([]string{"published", "deleted_at", "share_password", "email_gate_enabled", "share_expires_at"}).AddRow(false, nil, nil, false, nil))
+			db.ExpectQuery("SELECT s.published,s.deleted_at,v.share_password").WithArgs("synthetic").WillReturnRows(pgxmock.NewRows([]string{"published", "deleted_at", "share_password", "email_gate_enabled", "share_expires_at", "access_mode", "current_legacy"}).AddRow(false, nil, nil, false, nil, "password_required", false))
 			srv := server.New(server.Config{DB: db, Storage: &mockStorage{}, JWTSecret: "synthetic", BaseURL: "https://sendrec.example.test"})
 			w := httptest.NewRecorder()
 			srv.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
