@@ -7,7 +7,7 @@ Staff OS shows a percentage only while a recording uploads. After that it says "
 - ffmpeg's conversion of a WebM recording to MP4 runs with `-progress pipe:1`. The worker writes `conversion_percent`, from `out_time_us` against the probed duration, at most every 2 seconds and only when the whole percent changes.
 - The transcript reports its state and no percent. MPD now uses Amazon Transcribe (`add-aws-transcription`), which gives job state only and runs in seconds; a local whisper-cli percent is left out.
 - `GET /api/integrations/mpd/videos/{videoId}` gains `processing`: `conversion` and `transcript`, each with `state`, `percent` and a short `failure` code, and `updatedAt`.
-  - Conversion is `not_needed` for an MP4 or QuickTime upload, and `failed` only after the last attempt or a permanent ffmpeg error. While SendRec retries it is `running`.
+  - Conversion is `done` when the MP4 needs no further processing. This includes an upload that already meets the playback requirements. It stays `running` between attempts and becomes `failed` when no attempt remains.
   - Transcript maps `pending` and `processing` to `pending` and `running`, `ready` to `done`, and keeps `no_audio` and `failed`.
   - Raw error text never leaves SendRec.
 - `POST /api/integrations/mpd/videos/{videoId}/retry` with `{ "step": "conversion" | "transcript", "mediaVersion" }` restarts only a failed step, then answers 202 with `processing`.

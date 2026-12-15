@@ -9,7 +9,7 @@ set -eu
 REGION=ap-southeast-2
 REPOSITORY=sendrec
 : "${REVISION:?REVISION must name the commit}"
-: "${STAGING_REGISTRY:?STAGING_REGISTRY must name staging's registry}"
+: "${STAGING_REGISTRY:?STAGING_REGISTRY must name the staging registry}"
 if ! printf '%s' "$REVISION" | grep -Eqx '[0-9a-f]{40}'; then
   echo "REVISION must be a full commit SHA" >&2
   exit 1

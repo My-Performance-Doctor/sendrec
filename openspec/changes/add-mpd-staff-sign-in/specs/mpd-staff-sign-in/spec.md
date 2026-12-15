@@ -78,7 +78,7 @@ The system SHALL provide a separate service credential for MPD metadata, transcr
 
 ### Requirement: Managed publication and protected links
 
-A new managed recording SHALL remain unavailable through public share/watch/embed routes until an authorized sharing action publishes it. Password and publication state SHALL be enforced on watch, embed, transcript, download and derived media access. New signed playback/download GET URLs SHALL expire within five minutes. Upload PUT URLs SHALL retain bounded upload lifetimes and support authorized per-object renewal for existing single-PUT screen/webcam uploads, without introducing multipart upload for delayed screen/webcam uploads.
+Public share, watch and embed routes SHALL block new managed recordings until authorized publication. Watch, embed, transcript, download and derived media access SHALL enforce password and publication state. New signed playback and download GET URLs SHALL expire within five minutes. Screen and webcam PUT URLs SHALL have bounded lifetimes and support authorized renewal per object. Delayed uploads SHALL retain the single-PUT flow without multipart upload.
 
 #### Scenario: Unpublished share token
 - **WHEN** a caller knows a new managed recording's share token before publication

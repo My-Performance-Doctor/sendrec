@@ -2,6 +2,7 @@ package video
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -51,7 +52,8 @@ func accountDB(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	dbName := "account_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	// Parallel tests can start in the same clock tick. PostgreSQL folds unquoted names to lowercase.
+	dbName := "account_" + strings.ToLower(rand.Text())
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+dbName); err != nil {
 		admin.Close()
 		t.Fatalf("create database: %v", err)
