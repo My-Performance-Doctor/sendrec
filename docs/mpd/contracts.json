@@ -221,6 +221,7 @@
           "type": "boolean"
         },
         "publishedAt": {
+          "description": "Publication time in RFC 3339 UTC, including on a retry. Null for an unpublished recording.",
           "anyOf": [
             {
               "format": "date-time",

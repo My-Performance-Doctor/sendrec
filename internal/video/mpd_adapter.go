@@ -62,6 +62,13 @@ type MPDMetadata struct {
 	Processing *MPDProcessing `json:"processing,omitempty"`
 }
 
+// mpd-api requires UTC. Both PostgreSQL reads and older receipts can carry a local offset.
+func (m *MPDMetadata) normalizePublicationTime() {
+	if m.PublishedAt != nil {
+		*m.PublishedAt = m.PublishedAt.UTC()
+	}
+}
+
 type MPDAdapter struct {
 	h   *Handler
 	cfg MPDServiceConfig
@@ -125,6 +132,7 @@ func (a *MPDAdapter) readMetadata(ctx context.Context, db database.DBTX, id stri
  FROM mpd_video_state s LEFT JOIN videos v ON v.id=s.video_id
  WHERE s.video_id=$1 AND s.tenant_id=$2 AND EXISTS(SELECT 1 FROM mpd_managed_workspaces w WHERE w.organization_id=$3 AND w.tenant_id=s.tenant_id) AND (v.organization_id=$3 OR s.deleted_at IS NOT NULL)`
 	err := db.QueryRow(ctx, query, id, a.cfg.TenantID, a.cfg.WorkspaceID).Scan(dest...)
+	m.normalizePublicationTime()
 	if currentLegacy {
 		m.AccessMode = legacyLinkOnly
 	}
@@ -147,17 +155,18 @@ func (a *MPDAdapter) links(share string) (*string, *string) {
 	return &watch, &embed
 }
 
-// currentLinks moves a stored publication receipt's links to the current BASE_URL, so
-// a retry stored before a hostname change still names the origin mpd-api accepts. Only
-// the origin changes: each link keeps its stored path, and a link whose share token is
-// no longer the video's is refused rather than swapped for the new one. Every other
-// field is returned as stored, and the stored receipt is not changed.
+// currentLinks returns the original publication time in UTC and links on the current
+// BASE_URL. Keep each stored path and reject a replaced token. Never rewrite the receipt.
 func (a *MPDAdapter) currentLinks(ctx context.Context, db database.DBTX, id string, receipt []byte) ([]byte, error) {
 	var m MPDMetadata
 	if err := json.Unmarshal(receipt, &m); err != nil {
 		return nil, err
 	}
+	m.normalizePublicationTime()
 	if m.WatchURL == nil && m.EmbedURL == nil {
+		if m.PublishedAt != nil {
+			return json.Marshal(m)
+		}
 		return receipt, nil
 	}
 	var share string
