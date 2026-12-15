@@ -1,19 +1,26 @@
 ## ADDED Requirements
 
 ### Requirement: The MPD integration reports processing progress
-While `MPD_PROCESSING_PROGRESS_ENABLED` is true, `GET /api/integrations/mpd/videos/{videoId}` SHALL return `processing` with `conversion` and `transcript`, each carrying `state`, `percent` (a whole number from 0 to 100, or null) and `failure` (a short code, or null), and `updatedAt`. Conversion SHALL be `not_needed` for an upload that needs no conversion, `pending` before ffmpeg starts, `running` while it runs or waits for another attempt, `done` when the MP4 is published, and `failed` only when no attempt remains or the error is permanent. Transcript SHALL be `pending`, `running`, `done`, `no_audio` or `failed`. No raw error text SHALL be returned.
+While `MPD_PROCESSING_PROGRESS_ENABLED` is true, `GET /api/integrations/mpd/videos/{videoId}` SHALL return `processing` with `updatedAt`, `conversion` and `transcript`. Each step SHALL return `state`, `percent` (an integer from 0 to 100, or null) and `failure` (a short code, or null). Transcript state SHALL be `pending`, `running`, `done`, `no_audio` or `failed`. No raw error text SHALL be returned.
 
 #### Scenario: The setting is off
 - **WHEN** `MPD_PROCESSING_PROGRESS_ENABLED` is unset or false
 - **THEN** the metadata response has exactly the fields it has today, and no `processing`
 
-#### Scenario: A conversion halfway through
-- **WHEN** ffmpeg has written 300 of a 600-second recording
-- **THEN** `processing.conversion` reads `running` with `percent` 50
-
 #### Scenario: Amazon Transcribe
 - **WHEN** an Amazon Transcribe job is in progress
 - **THEN** `processing.transcript` reads `running` with `percent` null
+
+### Requirement: Conversion state tracks the current attempt
+When progress reporting is enabled, conversion state SHALL be `pending` before the first attempt, `running` during processing or between attempts, `done` when no conversion remains, and `failed` when no attempt remains after a failure.
+
+#### Scenario: An MP4 already meets the playback requirements
+- **WHEN** SendRec accepts the MP4 without conversion
+- **THEN** `processing.conversion` reads `done`
+
+#### Scenario: A conversion halfway through
+- **WHEN** ffmpeg has written 300 of a 600-second recording
+- **THEN** `processing.conversion` reads `running` with `percent` 50
 
 #### Scenario: A conversion SendRec will try again
 - **WHEN** an attempt fails and attempts remain
