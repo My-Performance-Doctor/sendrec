@@ -2,7 +2,7 @@
 # Verify step (design D6). Waits until $BASE_URL/api/health reports the release's version,
 # for up to ATTEMPTS x DELAY seconds (5 minutes by default), and fails if it never does.
 set -eu
-: "${BASE_URL:?BASE_URL must name the stack's public URL}"
+: "${BASE_URL:?BASE_URL must name the public URL of the stack}"
 : "${RELEASE_FILE:?RELEASE_FILE must name sendrec-release.json}"
 attempts=${ATTEMPTS:-20}
 delay=${DELAY:-15}
