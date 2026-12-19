@@ -33,6 +33,7 @@ jobs:
           install -m 0755 /tmp/zizmor /usr/local/bin/zizmor
 
       - name: Audit workflows for SHA pinning and unsafe triggers (Warn mode)
+        continue-on-error: true
         run: |
           zizmor --no-online-audits --format github .github/workflows
 
@@ -56,6 +57,7 @@ jobs:
           install -m 0755 /tmp/osv-scanner /usr/local/bin/osv-scanner
 
       - name: Scan lockfiles for vulnerabilities & malicious packages (Warn mode)
+        continue-on-error: true
         run: |
           osv-scanner scan source -r .
 
