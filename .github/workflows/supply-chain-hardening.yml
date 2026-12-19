@@ -1,0 +1,74 @@
+name: Supply-Chain & AI-IDE Hardening (Warn)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 20 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zizmor-warn:
+    name: Zizmor GitHub Actions Audit (Warn)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install verified Zizmor v1.33.1 (MIT)
+        run: |
+          set -euo pipefail
+          URL="https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          EXPECTED_SHA="3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43"
+          curl -fsSL "$URL" -o /tmp/zizmor.tar.gz
+          echo "${EXPECTED_SHA}  /tmp/zizmor.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/zizmor.tar.gz -C /tmp
+          install -m 0755 /tmp/zizmor /usr/local/bin/zizmor
+
+      - name: Audit workflows for SHA pinning and unsafe triggers (Warn mode)
+        run: |
+          zizmor --no-online-audits --format github .github/workflows
+
+  osv-scanner-warn:
+    name: OSV-Scanner Lockfile Audit (Warn)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install verified OSV-Scanner v2.8.0 (Apache 2.0)
+        run: |
+          set -euo pipefail
+          URL="https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64"
+          EXPECTED_SHA="8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494"
+          curl -fsSL "$URL" -o /tmp/osv-scanner
+          echo "${EXPECTED_SHA}  /tmp/osv-scanner" | sha256sum -c -
+          install -m 0755 /tmp/osv-scanner /usr/local/bin/osv-scanner
+
+      - name: Scan lockfiles for vulnerabilities & malicious packages (Warn mode)
+        run: |
+          osv-scanner scan source -r .
+
+  ai-ide-and-package-policy-warn:
+    name: AI-IDE Unicode/Backdoor & Package Policy Check (Warn)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Scan AI-IDE configs, MCP files, and package policies
+        run: |
+          python3 .github/scripts/check_ai_ide_configs.py --mode warn
