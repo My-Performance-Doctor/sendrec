@@ -24,6 +24,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 SKIP_DIRS = frozenset(
     {
@@ -176,9 +177,7 @@ def scan_ai_ide_files(root: Path) -> list[tuple[str, int, str]]:
         for label, pattern in BACKDOOR_PATTERNS:
             for match in pattern.finditer(text):
                 line_no = text.count("\n", 0, match.start()) + 1
-                findings.append(
-                    (str(rel), line_no, f"Potential prompt/script backdoor ({label})")
-                )
+                findings.append((str(rel), line_no, f"Potential prompt/script backdoor ({label})"))
 
         # 3. MCP config specific checks
         if is_mcp:
@@ -200,18 +199,22 @@ def scan_ai_ide_files(root: Path) -> list[tuple[str, int, str]]:
                 for name, cfg in servers.items():
                     if not isinstance(cfg, dict):
                         continue
-                    url = str(cfg.get("url") or "")
-                    if url.startswith("http://") and not (
-                        url.startswith("http://localhost")
-                        or url.startswith("http://127.0.0.1")
-                    ):
-                        findings.append(
-                            (
-                                str(rel),
-                                1,
-                                f"Non-TLS remote MCP endpoint for server '{name}'",
+                    url = str(cfg.get("url") or "").strip()
+                    if url:
+                        parsed_url = urlsplit(url)
+                        host = (parsed_url.hostname or "").lower()
+                        if parsed_url.scheme.lower() == "http" and host not in {
+                            "localhost",
+                            "127.0.0.1",
+                            "::1",
+                        }:
+                            findings.append(
+                                (
+                                    str(rel),
+                                    1,
+                                    f"Non-TLS remote MCP endpoint for server '{name}'",
+                                )
                             )
-                        )
     return findings
 
 
@@ -255,9 +258,7 @@ def check_package_policy(root: Path) -> list[tuple[str, int, str]]:
         if any(part in SKIP_DIRS for part in pkg.parts):
             continue
         parent = pkg.parent
-        if (parent / "pnpm-workspace.yaml").exists() or (
-            root / "pnpm-workspace.yaml"
-        ).exists():
+        if (parent / "pnpm-workspace.yaml").exists() or (root / "pnpm-workspace.yaml").exists():
             continue
         npmrc = parent / ".npmrc"
         if not npmrc.exists() or "ignore-scripts=true" not in npmrc.read_text(
@@ -270,6 +271,47 @@ def check_package_policy(root: Path) -> list[tuple[str, int, str]]:
                     1,
                     "JS/TS project without pnpm allowBuilds should set "
                     "ignore-scripts=true in .npmrc",
+                )
+            )
+
+    # Check Python (uv / poetry) lockfile and release-cooldown policies
+    for pyproj in sorted(root.glob("**/pyproject.toml")):
+        if any(part in SKIP_DIRS for part in pyproj.parts):
+            continue
+        parent = pyproj.parent
+        rel = str(pyproj.relative_to(root))
+        content = pyproj.read_text(encoding="utf-8", errors="replace")
+        has_uv_lock = (parent / "uv.lock").exists()
+        has_poetry_lock = (parent / "poetry.lock").exists()
+        uses_uv = has_uv_lock or "[tool.uv" in content
+        uses_poetry = has_poetry_lock or "[tool.poetry" in content
+        if not has_uv_lock and not has_poetry_lock:
+            advisories.append(
+                (
+                    rel,
+                    1,
+                    "Python project with pyproject.toml is missing a pinned uv.lock or poetry.lock",
+                )
+            )
+        if uses_uv:
+            uv_toml = parent / "uv.toml"
+            uv_cfg = (
+                uv_toml.read_text(encoding="utf-8", errors="replace") if uv_toml.exists() else ""
+            )
+            if not re.search(r"^\s*exclude-newer\s*=", content + "\n" + uv_cfg, re.MULTILINE):
+                advisories.append(
+                    (
+                        rel,
+                        1,
+                        "uv project missing exclude-newer cooldown in pyproject.toml or uv.toml",
+                    )
+                )
+        if uses_poetry and not has_poetry_lock:
+            advisories.append(
+                (
+                    rel,
+                    1,
+                    "Poetry project missing poetry.lock for hash-verified dependency installs",
                 )
             )
     return advisories
