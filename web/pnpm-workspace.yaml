@@ -1,2 +1,5 @@
 onlyBuiltDependencies:
   - esbuild
+
+# SEC-36 Phase 2: 3-day (4320 min) package release cooldown against supply-chain attacks
+minimumReleaseAge: 4320
