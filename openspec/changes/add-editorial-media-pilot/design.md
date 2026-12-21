@@ -1,6 +1,6 @@
 ## Context
 
-Read from SendRec `origin/main` at `eb9201d` on 21 December 2026. An evaluation of SendRec for the Content Studio (the comment on STUDIO-3) recommended extending SendRec and keeping editorial media away from patient video. Each claim this design relies on was checked against the code, and three were corrected. They are under "Corrections to the evaluation" at the end.
+Read from SendRec `origin/main` at `eb9201d` on 21 December 2026. An evaluation of SendRec for the Content Studio (the comment on STUDIO-3) recommended extending SendRec and keeping editorial media away from patient video. Each claim this design relies on was checked against the code, and four were corrected. They are under "Corrections to the evaluation" at the end.
 
 Two read-only checks of the live stacks were made on 21 December 2026, with the standing read profiles. Nothing was changed.
 
@@ -18,13 +18,16 @@ The non-goals are listed in `proposal.md`. This design adds none.
 ## Decisions
 
 1. **Tokens of their own.** The routes use the existing check, `bearerMatches`: a bearer token of 32 characters or more whose SHA-256 is in a list of hex verifiers from Secrets Manager. The list is `EDITORIAL_TOKEN_HASHES`, separate from `MPD_SERVICE_TOKEN_HASHES`, as the Vimeo import has `MPD_IMPORT_TOKEN_HASHES`. Rejected: accepting the MPD service token, because mpd-api's token would then write editorial sources and the Command Centre would hold a token that publishes patient video.
-2. **A table for the stable ID.** `editorial_sources(source_id TEXT PRIMARY KEY, video_id UUID UNIQUE, file_size, content_type, created_at)`. The create inserts the video and the row in one transaction, and a concurrent repeat loses on the primary key and answers with the winner, as `mpd_vimeo_imports` does.
+2. **A table for the stable ID.** `editorial_sources(source_id TEXT PRIMARY KEY, video_id UUID UNIQUE, file_size, content_type, duration_seconds, created_at)`. The create inserts the video and the row in one transaction, and a concurrent repeat loses on the primary key and answers with the winner, as `mpd_vimeo_imports` does.
 3. **A source is immutable.** One source ID is one file. A corrected master gets a new source ID from the Command Centre, which keeps the link between versions and the drafts made from each. SendRec keeps no speaker details and no permissions: the Command Centre clears a recording before it asks for an upload, and holds that record.
-4. **No re-encode.** The finalize marks the source as needing no conversion and queues the duration probe, the thumbnail and the transcript. Rejected: the normalize job recordings get. It downloads the file, re-encodes anything that is not plain 1080p H.264, replaces the stored file and can hold an encode slot for 120 minutes on a 60 minute source.
-5. **Cues kept as written.** The corrected-transcript write parses the WebVTT and stores one segment per cue. Rejected: calling `UploadTranscript` as it stands. It runs `mergeSegments`, which joins cues from the same speaker less than 2 seconds apart. A podcast has no speaker tags and few 2 second pauses, so most of an episode would become one segment and the timecodes would be lost.
-6. **A workspace SendRec makes.** When the routes are first enabled SendRec creates one service user with no usable password and one workspace named Editorial, and reuses them afterwards. It refuses to start the routes if that workspace is in `mpd_managed_workspaces`. Rejected: an operator-made user named in configuration, as the Vimeo import does. Staging and production have registration off, so that needs a hand-written database step in each environment.
+4. **No re-encode.** The finalize marks the source as needing no conversion and queues the thumbnail and the transcript. Rejected: the normalize job recordings get. It downloads the file, re-encodes anything that is not plain 1080p H.264, replaces the stored file and can hold an encode slot for 120 minutes on a 60 minute source.
+5. **Cues kept as written.** The corrected-transcript write stores one segment per cue and changes no cue. Rejected: calling `UploadTranscript` as it stands, for three reasons found in `internal/video/vtt_parse.go`. `mergeSegments` joins cues from the same speaker less than 2 seconds apart, so most of a podcast would become one segment and the timecodes would be lost. `parseVTT` skips a cue whose timing line or text it cannot read and fails only when no cue is left, so one mistyped timestamp would drop an editor's cue without an error. `extractSpeaker` takes the words before the first colon of a cue as a speaker name, so "One rule: sleep comes first" would lose its opening. The editorial write refuses the whole body when any cue is unreadable, and reads a speaker only from a `<v Name>` tag.
+6. **A workspace SendRec makes.** When the routes are first enabled SendRec creates one service user with no usable password and one workspace, and reuses them afterwards. It finds them by a fixed service email and the fixed workspace slug `editorial`, both unique in the schema, creates each with `ON CONFLICT DO NOTHING` and reads it back, so two tasks starting together end with the same pair. It refuses to start the routes if that workspace is in `mpd_managed_workspaces`, or if transcription is not enabled. Rejected: an operator-made user named in configuration, as the Vimeo import does. Staging and production have registration off, so that needs a hand-written database step in each environment.
 7. **Version check on the transcript write.** The write names the transcript version the editor read, and a stale version answers 409. Without it a late save silently replaces a newer transcript.
-8. **Amazon Transcribe, unchanged.** The provider on main stages 16 kHz mono audio, about 115 MB for 60 minutes, and groups words into segments of at most 10 seconds, split at a sentence end or a 1.5 second pause. A 20 minute synthetic recording took 25.6 seconds on staging. The transcription deadline for 60 minutes is 270 minutes, of which Transcribe gets 40 before local Whisper takes over.
+8. **Amazon Transcribe, unchanged.** The provider on main stages 16 kHz mono audio, about 115 MB for 60 minutes, and groups words into segments of at most 10 seconds, split at a sentence end or a 1.5 second pause. A 20 minute synthetic recording took 25.6 seconds on staging.
+9. **The caller declares the duration.** The create body carries `durationSeconds`, as the Vimeo import's does. The transcription worker sets a job's deadline from the stored duration when it claims the job: 30 minutes plus four times the length. With the duration known, a 60 minute source gets 270 minutes, of which Transcribe gets 40 before local Whisper takes over. Rejected: probing the duration after finalize. The probe and the transcript would be queued together, the job would be claimed with a duration of 0 and get 30 minutes in all, and the Whisper fallback could not finish a 60 minute source. The probe is also an in-process job that a task restart loses.
+10. **An unfinished upload expires.** The existing sweep retires any video still uploading 24 hours after its create, and that stays true for editorial sources. A create that names a source whose upload was retired starts the source again under the same ID. Rejected: exempting editorial sources from the sweep, which changes shared cleanup code and leaves a never-finished source uploading for good.
+11. **A JSON 404 when the routes are off.** SendRec sends every unmatched path to the web app, which answers 200 with HTML. So with no verifiers configured SendRec still registers the editorial path prefix, with a handler that answers a JSON 404.
 
 ## Route contract
 
@@ -32,7 +35,7 @@ For the Command Centre client. All paths are under the SendRec base URL of the c
 
 **Common rules**
 
-- Send `Authorization: Bearer <token>`. A missing or wrong token answers 401. Where no tokens are configured the routes do not exist and answer 404.
+- Send `Authorization: Bearer <token>`. A missing or wrong token answers 401. Where no tokens are configured every editorial path answers a JSON 404.
 - Bodies and answers are JSON unless stated. Every answer carries `Cache-Control: no-store`. An error is `{"error": "<text>"}`.
 - `sourceId` is the Command Centre's stable ID: 1 to 64 characters, letters, digits, `.`, `_` and `-`, starting with a letter or digit. A UUID fits.
 - The routes are rate limited per caller address. A 429 carries `Retry-After`. Poll status no more than once every 10 seconds.
@@ -40,27 +43,27 @@ For the Command Centre client. All paths are under the SendRec base URL of the c
 
 **1. Create an upload: `PUT /api/integrations/editorial/sources/{sourceId}`**
 
-Body: `{"contentType": "video/mp4", "fileSize": 1932735283}`. `fileSize` is the exact byte count, from 1 to 2147483648.
+Body: `{"contentType": "video/mp4", "fileSize": 1932735283, "durationSeconds": 3541}`. `fileSize` is the exact byte count, from 1 to 2147483648. `durationSeconds` is the length in whole seconds, from 1 to 14400. SendRec stores it and does not measure the file.
 
 | Answer | When | Body |
 |---|---|---|
-| 201 | New source | `{"sourceId", "videoId", "status": "uploading", "created": true, "upload": {"method": "PUT", "url", "headers": {"Content-Type": "video/mp4", "If-None-Match": "*"}, "expiresAt"}}` |
+| 201 | New source, or one whose unfinished upload was retired | `{"sourceId", "videoId", "status": "uploading", "created": true, "upload": {"method": "PUT", "url", "headers": {"Content-Type": "video/mp4", "If-None-Match": "*"}, "expiresAt"}}` |
 | 200 | Same ID, same file, upload unfinished | The same, with `"created": false` and a fresh `upload` |
 | 200 | Same ID, already finalized | `{"sourceId", "videoId", "status": "ready", "created": false, "upload": null}` |
-| 409 | Same ID with another `fileSize` or `contentType` | error |
-| 400 | Bad `sourceId`, body or content type | error |
+| 409 | Same ID with another `fileSize`, `contentType` or `durationSeconds` | error |
+| 400 | Bad `sourceId`, body, content type or duration | error |
 | 413 | `fileSize` over the cap | error |
 
-The upload is one S3 PUT of exactly `fileSize` bytes with the given headers. It must start before `expiresAt`, 30 minutes after the answer. It does not resume: after a dropped connection, call create again and PUT from the first byte. If S3 answers 412 the file is already there, so go to finalize. The caller may hand the link to a browser. The browser's origin must then be in the bucket's CORS list, which is the `editorialUploadOrigins` deploy setting. A browser upload through the Command Centre backend is not an option for 2 GiB: Cloudflare limits request bodies (100 MB on its Free and Pro plans, to be confirmed for MPD's plan).
+The upload is one S3 PUT of exactly `fileSize` bytes with the given headers. It must start before `expiresAt`, 30 minutes after the answer. It does not resume: after a dropped connection, call create again and PUT from the first byte. If S3 answers 412 the file is already there, so go to finalize. Finalize within 24 hours of the create: after that the unfinished upload is retired, a finalize answers 409, and a new create starts the source again with a new `videoId`. The caller may hand the link to a browser. The browser's origin must then be in the bucket's CORS list, which is the `editorialUploadOrigins` deploy setting. A browser upload through the Command Centre backend is not an option for 2 GiB: Cloudflare limits request bodies (100 MB on its Free and Pro plans, to be confirmed for MPD's plan).
 
 **2. Finalize: `POST /api/integrations/editorial/sources/{sourceId}/finalize`**
 
-No body. SendRec checks the stored file's size and type, then starts the duration probe, the thumbnail and the transcript.
+No body. SendRec checks the stored file's size and type, then starts the thumbnail and the transcript.
 
 | Answer | When | Body |
 |---|---|---|
 | 200 | Finalized now, or already finalized | the status body below |
-| 409 | The file is missing, or its size or type differs | error |
+| 409 | The file is missing, its size or type differs, or the upload was retired | error |
 | 404 | Unknown `sourceId` | error |
 
 **3. Status: `GET /api/integrations/editorial/sources/{sourceId}`**
@@ -71,17 +74,17 @@ No body. SendRec checks the stored file's size and type, then starts the duratio
   "videoId": "…",
   "status": "uploading",
   "fileSize": 1932735283,
-  "durationSeconds": null,
+  "durationSeconds": 3541,
   "transcript": {"state": "pending", "version": null},
   "updatedAt": "2027-01-04T01:02:03Z"
 }
 ```
 
-`status` is `uploading` or `ready`. `durationSeconds` is null until the probe has run. `transcript.state` is `pending`, `running`, `done`, `failed` or `no_audio`. `transcript.version` is null until a transcript is stored. 404 for an unknown `sourceId`.
+`status` is `uploading` or `ready`. `durationSeconds` is the declared length. `transcript.state` is `pending`, `running`, `done`, `failed` or `no_audio`, and it is `pending` before finalize. `transcript.version` is null until a transcript is stored. 404 for an unknown `sourceId`.
 
 **4. Read the transcript: `GET /api/integrations/editorial/sources/{sourceId}/transcript`**
 
-200: `{"sourceId", "transcriptVersion": 2, "segments": [{"start": 0.0, "end": 7.42, "text": "…"}], "vtt": "WEBVTT\n\n…"}`. Times are seconds from the start of the source. A segment carries `"speaker"` only when a corrected WebVTT named one with a `<v Name>` tag. 409 until `transcript.state` is `done`. 404 for an unknown `sourceId`.
+200: `{"sourceId", "transcriptVersion": 2, "segments": [{"start": 0.0, "end": 7.42, "text": "…"}], "vtt": "WEBVTT\n\n…"}`. Times are seconds from the start of the source. A segment carries `"speaker"` only when a corrected WebVTT named one with a `<v Name>` tag; a leading "Name:" stays part of the text. 409 until `transcript.state` is `done`. 404 for an unknown `sourceId`.
 
 **5. Write a corrected transcript: `PUT /api/integrations/editorial/sources/{sourceId}/transcript?transcriptVersion=2`**
 
@@ -91,10 +94,10 @@ Body: the WebVTT, `Content-Type: text/vtt`, 5 MB at most. `transcriptVersion` is
 |---|---|---|
 | 200 | Stored | `{"sourceId", "transcriptVersion": 3, "segments": […]}` |
 | 409 | The stored version is not the one named, or the source is not finalized | error |
-| 400 | Not valid WebVTT, or `transcriptVersion` missing | error |
+| 400 | Not valid WebVTT, any cue with an unreadable timing line or no text, or `transcriptVersion` missing | error, naming the first bad cue by its position |
 | 413 | Over 5 MB | error |
 
-Each cue becomes one segment, in order, with its own start and end. A write while a transcription is running replaces it: the running job's result is discarded.
+Each cue becomes one segment, in order, with its own start and end, or the whole write is refused. A write while a transcription is running replaces it: the running job's result is discarded.
 
 ## Mezzanine contract
 
@@ -124,7 +127,7 @@ The application work above is the same under each option. What differs is the st
 | Load balancer | $0.0252 x 730 h, plus about $3 of capacity units as in the production estimate | $21.40 |
 | Logs, three secrets, CloudFront, image storage | estimate | about $5 |
 | **Fixed** | | **about $134** |
-| Each 60 minute episode | Transcribe $0.36, storage of 2 GiB $0.05 a month, up to 6 GiB through the NAT gateway $0.35 | under $1 |
+| Each 60 minute episode | Transcribe $0.36, storage of 2 GiB $0.05 a month, up to 4 GiB through the NAT gateway $0.24 | under $1 |
 
   Stopping the task between episodes would cut the fixed cost to about $47, and the routes would answer nothing while it is stopped. The estimate does not assume it.
 - Account and grant. Recommended: the Production account `891612549531`, where the Command Centre that calls it runs and where MPD keeps lasting workloads. The grant is `ProductionMaintenance` on Production, in two windows of one hour, the longest a request allows:
@@ -171,15 +174,18 @@ Listed, not asked for here.
 ## Risks and trade-offs
 
 - A 2 GiB single PUT that fails late costs a full re-upload. Multipart upload removes that and is a named non-goal.
-- SendRec does not check the mezzanine's codec. A file that is not a playable MP4 shows as a probe or transcript failure, not a clear refusal.
+- SendRec does not check the mezzanine's codec or measure its length. A file that is not a playable MP4 shows as a transcript failure, not a clear refusal, and a wrong `durationSeconds` shows in status and shifts the transcription deadline.
+- An upload left unfinished for over an hour counts in the `UploadFailures` metric. Only the production stack alarms on it, and editorial sources do not run there under the recommended options.
 - A failed transcript has no retry route in the pilot. The transcription queue retries a job whose worker died, Transcribe falls back to local Whisper, and after that the editor writes a WebVTT at version 0 or an operator requeues the job.
 - Segments run up to 10 seconds, so a cut point chosen from them is accurate to a segment, not a word. Word timecodes are a named non-goal.
 - Under b, a staging release during the pilot interrupts processing for a few minutes.
 
 ## Corrections to the evaluation
 
-1. Corrected transcript "as it stands": no. The existing write merges cues (decision 5).
+1. Corrected transcript "as it stands": no. The existing write merges cues, drops a cue it cannot read and can rename a cue's opening words as a speaker (decision 5).
 2. "The only encode slot": one per task, two in production (option c).
 3. Amazon Transcribe "recorded only as a staging trial": the repository's record is behind. Production's running task definition has `TRANSCRIPTION_PROVIDER=aws`.
 
-Confirmed as stated: the 2 GiB cap (`SendRecStack.java:334`), one non-resumable presigned PUT, segments of at most 10 seconds with word times dropped, speaker names only from `<v>` tags, a repeated plain create making a second video, the import's idempotency by external ID, and the SHA-256 token check.
+4. Speaker names "only from `<v Name>` tags": the parser also takes a leading "Name: " on a cue's first line as a speaker (decision 5). No transcription engine supplies one, as the evaluation said.
+
+Confirmed as stated: the 2 GiB cap (`SendRecStack.java:334`), one non-resumable presigned PUT, segments of at most 10 seconds with word times dropped, a repeated plain create making a second video, the import's idempotency by external ID, and the SHA-256 token check.

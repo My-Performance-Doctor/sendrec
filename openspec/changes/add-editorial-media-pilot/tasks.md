@@ -2,13 +2,13 @@ Sections 1 to 3 hold under every isolation option and stand alone: they can be b
 
 ## 1. Editorial sources
 
-- [ ] 1.1 Add migration `000088_editorial_sources`: the table that maps a source ID to one video, with the declared file size and content type.
-- [ ] 1.2 Read `EDITORIAL_TOKEN_HASHES`. With verifiers present, create or reuse the editorial service user and the Editorial workspace, refuse to start the routes if that workspace is an MPD managed workspace, and register the route group with the bearer-token check and the rate limit. With none, register nothing.
-- [ ] 1.3 Add create by source ID: validate the ID, content type and size, insert the video and the mapping in one transaction, answer a repeat or a lost race with the first source, and sign a write-once upload link for the declared size.
-- [ ] 1.4 Add finalize: check the stored file, mark the source ready and needing no conversion, queue the probe, thumbnail and transcript once, and answer a repeat with the status.
+- [ ] 1.1 Add migration `000088_editorial_sources`: the table that maps a source ID to one video, with the declared file size, content type and duration.
+- [ ] 1.2 Read `EDITORIAL_TOKEN_HASHES`. With verifiers present, create or reuse the editorial service user and workspace by their fixed email and slug, safely when two tasks start together. Refuse to start the routes if that workspace is an MPD managed workspace or transcription is off. Register the route group with the bearer-token check and the rate limit. When the routes are off, register the path prefix with a handler that answers a JSON 404.
+- [ ] 1.3 Add create by source ID: validate the ID, content type, size and duration, insert the video and the mapping in one transaction, answer a repeat or a lost race with the first source, start again a source whose unfinished upload was retired, and sign a write-once upload link for the declared size.
+- [ ] 1.4 Add finalize: check the stored file, mark the source ready and needing no conversion, queue the thumbnail and transcript once, and answer a repeat with the status.
 - [ ] 1.5 Add the status read and the transcript read, as the route contract in `design.md` gives them.
-- [ ] 1.6 Add the corrected-transcript write: WebVTT body of 5 MB at most, the version check, one segment per cue with no merging, and the new version in the answer.
-- [ ] 1.7 Test against PostgreSQL 18: creation, repeats, the race, each refusal, finalize and its repeat, the version check, cues kept apart, recovery at version 0, a managed workspace refused, no MPD event queued, an MPD service route not returning an editorial source, and the routes absent without verifiers.
+- [ ] 1.6 Add the corrected-transcript write: WebVTT body of 5 MB at most, the version check, a strict parse that refuses the body on any unreadable cue and reads a speaker only from a voice tag, one segment per cue with no merging, and the new version in the answer.
+- [ ] 1.7 Test against PostgreSQL 18, one test for each scenario in the spec. Among them: creation, repeats, the race, each refusal, a create after the sweep retired the upload, finalize and its repeat, the transcript deadline of a 60 minute source, the conversion sweep leaving a finalized source alone, a second PUT refused by storage, status and transcript reads before a transcript exists, the version check, cues kept apart, a cue with a colon, one unreadable cue refused, a write during a running transcription, recovery at version 0, a managed workspace refused, two tasks creating the workspace together, no MPD event queued, an MPD service route not returning an editorial source, and a JSON 404 without verifiers with the web app served.
 
 ## 2. Deploy settings
 
