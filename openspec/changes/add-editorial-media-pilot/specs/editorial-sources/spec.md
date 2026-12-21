@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Editorial credentials
-The editorial routes SHALL accept only editorial service tokens, checked as a bearer token of at least 32 characters whose SHA-256 is among the configured verifiers. Unless at least one verifier is configured and transcription is enabled, every editorial path SHALL answer 404 as JSON. An MPD service token and an MPD import token SHALL NOT be accepted.
+The editorial routes SHALL accept only editorial service tokens, checked as a bearer token of at least 32 characters whose SHA-256 is among the configured verifiers. Whenever the routes are not started, because no verifier is configured, transcription is not enabled or the editorial workspace is an MPD managed workspace, every editorial path SHALL answer 404 as JSON. An MPD service token and an MPD import token SHALL NOT be accepted.
 
 #### Scenario: A valid editorial token
 - **WHEN** an editorial route is called with a token whose SHA-256 is a configured verifier
@@ -23,11 +23,11 @@ The editorial routes SHALL accept only editorial service tokens, checked as a be
 SendRec SHALL create at most one editorial source for a source ID, and SHALL answer a repeated create with the first source, including when two creates race.
 
 #### Scenario: A new source
-- **WHEN** a create names a source ID not seen before, with content type `video/mp4`, a file size within the upload limit and a duration from 1 to 14400 seconds
+- **WHEN** a create names a source ID not seen before, with content type `video/mp4`, a file size within the upload limit and a duration from 1 to 5400 seconds
 - **THEN** it answers 201 with the source, `status` `uploading`, and one write-once upload link for exactly that many bytes, and the declared duration is stored
 
 #### Scenario: A repeat while the upload is unfinished
-- **WHEN** a create repeats a source ID whose upload is not finalized, with the same content type, file size and duration
+- **WHEN** a create repeats a source ID whose upload is not finalized and began less than 12 hours ago, with the same content type, file size and duration
 - **THEN** it answers 200 with the same source and a fresh upload link, and no second source exists
 
 #### Scenario: A repeat after finalize
@@ -35,12 +35,20 @@ SendRec SHALL create at most one editorial source for a source ID, and SHALL ans
 - **THEN** it answers 200 with the same source and no upload link
 
 #### Scenario: A repeat with another file
-- **WHEN** a create repeats a source ID with a different file size, content type or duration
+- **WHEN** a create repeats a source ID that is finalized, or whose upload began less than 12 hours ago, with a different file size, content type or duration
 - **THEN** it answers 409 and changes nothing
 
 #### Scenario: A create after the unfinished upload was retired
-- **WHEN** a source's upload was not finalized within 24 hours, the cleanup sweep retired it, and a create names the same source ID
-- **THEN** it answers 201 with a new upload for that source ID, and the source ID maps to the new video only
+- **WHEN** a source's upload was not finalized within 24 hours, the cleanup sweep retired it, and a create names the same source ID, with the same or another file size and duration
+- **THEN** it answers 201 with a new video and a new upload for that source ID, and the source ID maps to the new video only
+
+#### Scenario: A repeat late in an unfinished upload
+- **WHEN** a create repeats a source ID whose upload is not finalized and began more than 12 hours ago
+- **THEN** the old video is retired and the answer is 201 with a new video and a new upload, so the link it returns has at least 12 hours before the sweep
+
+#### Scenario: The retired video's files are purged
+- **WHEN** a source was started again and the cleanup later purges the retired video's objects
+- **THEN** the new video's uploaded file is still in storage, because no object key is shared between the two
 
 #### Scenario: Two creates at once
 - **WHEN** two creates for one new source ID arrive together
@@ -58,7 +66,7 @@ SendRec SHALL accept an editorial upload only as `video/mp4` of at most `MAX_UPL
 - **THEN** it answers 400 and creates nothing
 
 #### Scenario: No duration
-- **WHEN** a create names no duration, or one outside 1 to 14400 seconds
+- **WHEN** a create names no duration, or one outside 1 to 5400 seconds
 - **THEN** it answers 400 and creates nothing
 
 #### Scenario: A second PUT after the file is stored
@@ -66,7 +74,7 @@ SendRec SHALL accept an editorial upload only as `video/mp4` of at most `MAX_UPL
 - **THEN** storage refuses it and the stored file is unchanged
 
 ### Requirement: Finalize starts processing once
-SendRec SHALL finalize a source only when the stored file matches the declared size and content type, and SHALL start the thumbnail and the transcript exactly once for it. The transcript job SHALL get the deadline of the declared duration.
+SendRec SHALL finalize a source only when the stored file matches the declared size and content type, and SHALL start the thumbnail and the transcript exactly once for it. The transcript job SHALL get the deadline the worker gives a recording of the declared duration.
 
 #### Scenario: The file is in place
 - **WHEN** finalize is called and the stored file has the declared size and content type
@@ -96,7 +104,7 @@ SendRec SHALL NOT re-encode, trim or replace the file of an editorial source, an
 - **THEN** no conversion is queued for it, the conversion sweep does not pick it up, and its stored file stays the uploaded one
 
 ### Requirement: Processing status
-SendRec SHALL report for a source its status, file size, declared duration, transcript state and transcript version.
+SendRec SHALL report for a source its status, which is `uploading`, `ready` or `retired`, its file size, declared duration, transcript state and transcript version.
 
 #### Scenario: Before finalize
 - **WHEN** status is read for a source that is still uploading
@@ -114,6 +122,10 @@ SendRec SHALL report for a source its status, file size, declared duration, tran
 - **WHEN** transcription failed or the file has no audio
 - **THEN** the transcript state is `failed` or `no_audio`
 
+#### Scenario: A retired upload
+- **WHEN** status is read for a source whose unfinished upload the cleanup sweep retired
+- **THEN** it answers 200 with status `retired`
+
 #### Scenario: An unknown source
 - **WHEN** status is read for a source ID that does not exist
 - **THEN** it answers 404
@@ -126,8 +138,12 @@ SendRec SHALL return a ready transcript as ordered segments, each with a start a
 - **THEN** the answer holds its segments in time order, the WebVTT and the transcript version
 
 #### Scenario: No transcript yet
-- **WHEN** the transcript is read before one is stored
+- **WHEN** the transcript is read before one is stored, or for a retired source
 - **THEN** it answers 409
+
+#### Scenario: An unknown source for the transcript
+- **WHEN** the transcript is read for a source ID that does not exist
+- **THEN** it answers 404
 
 ### Requirement: Corrected transcript
 SendRec SHALL replace a source's transcript with a corrected WebVTT of at most 5 MB when the write names the stored transcript version, SHALL keep one segment per cue with the cue's own times and text, SHALL refuse the whole body when any cue cannot be read, SHALL read a speaker only from a `<v Name>` voice tag, and SHALL return the new version.
@@ -160,6 +176,14 @@ SendRec SHALL replace a source's transcript with a corrected WebVTT of at most 5
 - **WHEN** a valid WebVTT is written at version 0 for a finalized source that has no stored transcript
 - **THEN** the transcript is stored and its state becomes `done`
 
+#### Scenario: A write before finalize
+- **WHEN** a corrected WebVTT is written for a source that is still uploading or is retired
+- **THEN** it answers 409 and stores nothing
+
+#### Scenario: No version named
+- **WHEN** a corrected WebVTT is written with no `transcriptVersion`
+- **THEN** it answers 400 and the stored transcript is unchanged
+
 #### Scenario: Invalid or too large
 - **WHEN** the body is not valid WebVTT, or is over 5 MB
 - **THEN** it answers 400 or 413 and the stored transcript is unchanged
@@ -177,7 +201,29 @@ Editorial sources SHALL belong to a workspace that is not an MPD managed workspa
 
 #### Scenario: A managed workspace is configured by mistake
 - **WHEN** the editorial workspace is an MPD managed workspace
-- **THEN** the editorial routes are not started and the fault is logged
+- **THEN** the editorial routes are not started, the fault is logged, and every editorial path answers 404 as JSON
+
+### Requirement: No share link
+An editorial source SHALL NOT be reachable through any share-token route, SendRec SHALL NOT return its share token in any editorial answer, and none of its object keys SHALL contain its share token or its source ID.
+
+#### Scenario: The watch and embed pages
+- **WHEN** a finalized editorial source's share token is used on the watch page, the embed page or any other share-token route
+- **THEN** the route answers 404 and serves no media, thumbnail or transcript
+
+#### Scenario: Object keys
+- **WHEN** an editorial source's file, thumbnail and transcript are stored
+- **THEN** each key is derived from the video's own ID
+
+#### Scenario: An ordinary recording
+- **WHEN** a share token of a recording that is not an editorial source is used on the watch page
+- **THEN** it answers as it did before this change
+
+### Requirement: Rate limit
+The editorial routes SHALL be rate limited per caller address.
+
+#### Scenario: Too many calls
+- **WHEN** a caller exceeds the limit
+- **THEN** the route answers 429 with a `Retry-After` header and changes nothing
 
 ### Requirement: Editorial deploy settings
 The stack SHALL turn the editorial routes on only when a deploy names the editorial secret, and SHALL add to the recordings bucket's CORS rule only the browser origins a deploy lists for editorial uploads.

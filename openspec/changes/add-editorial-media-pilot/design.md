@@ -25,9 +25,10 @@ The non-goals are listed in `proposal.md`. This design adds none.
 6. **A workspace SendRec makes.** When the routes are first enabled SendRec creates one service user with no usable password and one workspace, and reuses them afterwards. It finds them by a fixed service email and the fixed workspace slug `editorial`, both unique in the schema, creates each with `ON CONFLICT DO NOTHING` and reads it back, so two tasks starting together end with the same pair. It refuses to start the routes if that workspace is in `mpd_managed_workspaces`, or if transcription is not enabled. Rejected: an operator-made user named in configuration, as the Vimeo import does. Staging and production have registration off, so that needs a hand-written database step in each environment.
 7. **Version check on the transcript write.** The write names the transcript version the editor read, and a stale version answers 409. Without it a late save silently replaces a newer transcript.
 8. **Amazon Transcribe, unchanged.** The provider on main stages 16 kHz mono audio, about 115 MB for 60 minutes, and groups words into segments of at most 10 seconds, split at a sentence end or a 1.5 second pause. A 20 minute synthetic recording took 25.6 seconds on staging.
-9. **The caller declares the duration.** The create body carries `durationSeconds`, as the Vimeo import's does. The transcription worker sets a job's deadline from the stored duration when it claims the job: 30 minutes plus four times the length. With the duration known, a 60 minute source gets 270 minutes, of which Transcribe gets 40 before local Whisper takes over. Rejected: probing the duration after finalize. The probe and the transcript would be queued together, the job would be claimed with a duration of 0 and get 30 minutes in all, and the Whisper fallback could not finish a 60 minute source. The probe is also an in-process job that a task restart loses.
-10. **An unfinished upload expires.** The existing sweep retires any video still uploading 24 hours after its create, and that stays true for editorial sources. A create that names a source whose upload was retired starts the source again under the same ID. Rejected: exempting editorial sources from the sweep, which changes shared cleanup code and leaves a never-finished source uploading for good.
-11. **A JSON 404 when the routes are off.** SendRec sends every unmatched path to the web app, which answers 200 with HTML. So with no verifiers configured SendRec still registers the editorial path prefix, with a handler that answers a JSON 404.
+9. **The caller declares the duration.** The create body carries `durationSeconds`, from 1 to 5400, as the Vimeo import's does. The transcription worker sets a job's deadline from the stored duration when it claims the job: 30 minutes plus four times the length, with the added time capped at 4 hours. A 60 minute source gets 270 minutes, of which Transcribe gets 40 before local Whisper takes over. A longer source gets the same 270, so the bound is 90 minutes: beyond it the Whisper fallback may not finish. Rejected: probing the duration after finalize. The probe and the transcript would be queued together, the job would be claimed with a duration of 0 and get 30 minutes in all, and the fallback could not finish a 60 minute source. The probe is also an in-process job that a task restart loses.
+10. **An unfinished upload expires, and a restart shares nothing with it.** The existing sweep retires any video still uploading 24 hours after it was created, and that stays true for editorial sources. A create that names a source whose upload is retired, or is unfinished and more than 12 hours old, retires the old video and starts the source again with a new one. So an upload link always has at least 12 hours before the sweep. Every object key of a source derives from its video's own ID, never from the source ID, so the purge of the old video's objects cannot remove the new upload. `mpd_import.go` refuses a reimport of a deleted video for that reason. Rejected: exempting editorial sources from the sweep, which changes shared cleanup code and leaves a never-finished source uploading for good.
+11. **A JSON 404 when the routes are off.** SendRec sends every unmatched path to the web app, which answers 200 with HTML. So whenever the routes are not started, for want of verifiers or for either fault in decision 6, SendRec still registers the editorial path prefix, with a handler that answers a JSON 404.
+12. **No share link.** Every SendRec video has a share token, and outside the MPD managed workspace anyone who holds it can play the video on the watch and embed pages with no password. The token is also the stem of a recording's object keys. An editorial master must not be reachable that way. The guard that already sits on every share-token route, `MPDPublicAccess`, answers 404 for a token that belongs to an editorial source, no editorial answer carries the token, and with keys taken from the video ID the token appears in no object key. Rejected: a random share password, which leaves a live link and a password page for an unpublished master.
 
 ## Route contract
 
@@ -35,7 +36,7 @@ For the Command Centre client. All paths are under the SendRec base URL of the c
 
 **Common rules**
 
-- Send `Authorization: Bearer <token>`. A missing or wrong token answers 401. Where no tokens are configured every editorial path answers a JSON 404.
+- Send `Authorization: Bearer <token>`. A missing or wrong token answers 401. On a stack where the routes are not started every editorial path answers a JSON 404.
 - Bodies and answers are JSON unless stated. Every answer carries `Cache-Control: no-store`. An error is `{"error": "<text>"}`.
 - `sourceId` is the Command Centre's stable ID: 1 to 64 characters, letters, digits, `.`, `_` and `-`, starting with a letter or digit. A UUID fits.
 - The routes are rate limited per caller address. A 429 carries `Retry-After`. Poll status no more than once every 10 seconds.
@@ -43,18 +44,18 @@ For the Command Centre client. All paths are under the SendRec base URL of the c
 
 **1. Create an upload: `PUT /api/integrations/editorial/sources/{sourceId}`**
 
-Body: `{"contentType": "video/mp4", "fileSize": 1932735283, "durationSeconds": 3541}`. `fileSize` is the exact byte count, from 1 to 2147483648. `durationSeconds` is the length in whole seconds, from 1 to 14400. SendRec stores it and does not measure the file.
+Body: `{"contentType": "video/mp4", "fileSize": 1932735283, "durationSeconds": 3541}`. `fileSize` is the exact byte count, from 1 to 2147483648. `durationSeconds` is the length in whole seconds, from 1 to 5400. SendRec stores it and does not measure the file.
 
 | Answer | When | Body |
 |---|---|---|
-| 201 | New source, or one whose unfinished upload was retired | `{"sourceId", "videoId", "status": "uploading", "created": true, "upload": {"method": "PUT", "url", "headers": {"Content-Type": "video/mp4", "If-None-Match": "*"}, "expiresAt"}}` |
-| 200 | Same ID, same file, upload unfinished | The same, with `"created": false` and a fresh `upload` |
+| 201 | New source, or one started again: its upload was retired, or is unfinished and over 12 hours old. A source started again has a new `videoId` and may declare a new size and duration | `{"sourceId", "videoId", "status": "uploading", "created": true, "upload": {"method": "PUT", "url", "headers": {"Content-Type": "video/mp4", "If-None-Match": "*"}, "expiresAt"}}` |
+| 200 | Same ID, same file, upload unfinished and under 12 hours old | The same, with `"created": false` and a fresh `upload` |
 | 200 | Same ID, already finalized | `{"sourceId", "videoId", "status": "ready", "created": false, "upload": null}` |
-| 409 | Same ID with another `fileSize`, `contentType` or `durationSeconds` | error |
+| 409 | Same ID with another `fileSize`, `contentType` or `durationSeconds`, while its upload is under 12 hours old or it is finalized | error |
 | 400 | Bad `sourceId`, body, content type or duration | error |
 | 413 | `fileSize` over the cap | error |
 
-The upload is one S3 PUT of exactly `fileSize` bytes with the given headers. It must start before `expiresAt`, 30 minutes after the answer. It does not resume: after a dropped connection, call create again and PUT from the first byte. If S3 answers 412 the file is already there, so go to finalize. Finalize within 24 hours of the create: after that the unfinished upload is retired, a finalize answers 409, and a new create starts the source again with a new `videoId`. The caller may hand the link to a browser. The browser's origin must then be in the bucket's CORS list, which is the `editorialUploadOrigins` deploy setting. A browser upload through the Command Centre backend is not an option for 2 GiB: Cloudflare limits request bodies (100 MB on its Free and Pro plans, to be confirmed for MPD's plan).
+The upload is one S3 PUT of exactly `fileSize` bytes with the given headers. It must start before `expiresAt`, 30 minutes after the answer. It does not resume: after a dropped connection, call create again and PUT from the first byte. If S3 answers 412 the file is already there, so go to finalize. Finalize within 12 hours of the answer that carried the link. An unfinished upload is retired 24 hours after its source began, and a create more than 12 hours in starts the source again, so a link never outlives its source. After retirement finalize answers 409, status reads `retired`, and a new create starts the source again. The caller may hand the link to a browser. The browser's origin must then be in the bucket's CORS list, which is the `editorialUploadOrigins` deploy setting. A browser upload through the Command Centre backend is not an option for 2 GiB: Cloudflare limits request bodies (100 MB on its Free and Pro plans, to be confirmed for MPD's plan).
 
 **2. Finalize: `POST /api/integrations/editorial/sources/{sourceId}/finalize`**
 
@@ -80,11 +81,11 @@ No body. SendRec checks the stored file's size and type, then starts the thumbna
 }
 ```
 
-`status` is `uploading` or `ready`. `durationSeconds` is the declared length. `transcript.state` is `pending`, `running`, `done`, `failed` or `no_audio`, and it is `pending` before finalize. `transcript.version` is null until a transcript is stored. 404 for an unknown `sourceId`.
+`status` is `uploading`, `ready` or `retired`. `retired` means the upload was not finalized in time: call create to start the source again. `durationSeconds` is the declared length. `transcript.state` is `pending`, `running`, `done`, `failed` or `no_audio`, and it is `pending` before finalize. `transcript.version` is null until a transcript is stored. 404 for an unknown `sourceId`.
 
 **4. Read the transcript: `GET /api/integrations/editorial/sources/{sourceId}/transcript`**
 
-200: `{"sourceId", "transcriptVersion": 2, "segments": [{"start": 0.0, "end": 7.42, "text": "…"}], "vtt": "WEBVTT\n\n…"}`. Times are seconds from the start of the source. A segment carries `"speaker"` only when a corrected WebVTT named one with a `<v Name>` tag; a leading "Name:" stays part of the text. 409 until `transcript.state` is `done`. 404 for an unknown `sourceId`.
+200: `{"sourceId", "transcriptVersion": 2, "segments": [{"start": 0.0, "end": 7.42, "text": "…"}], "vtt": "WEBVTT\n\n…"}`. Times are seconds from the start of the source. A segment carries `"speaker"` only when a corrected WebVTT named one with a `<v Name>` tag; a leading "Name:" stays part of the text. 409 until `transcript.state` is `done`, and for a retired source. 404 for an unknown `sourceId`.
 
 **5. Write a corrected transcript: `PUT /api/integrations/editorial/sources/{sourceId}/transcript?transcriptVersion=2`**
 
@@ -175,8 +176,9 @@ Listed, not asked for here.
 
 - A 2 GiB single PUT that fails late costs a full re-upload. Multipart upload removes that and is a named non-goal.
 - SendRec does not check the mezzanine's codec or measure its length. A file that is not a playable MP4 shows as a transcript failure, not a clear refusal, and a wrong `durationSeconds` shows in status and shifts the transcription deadline.
-- An upload left unfinished for over an hour counts in the `UploadFailures` metric. Only the production stack alarms on it, and editorial sources do not run there under the recommended options.
+- Editorial sources feed three readiness metrics in `internal/readiness/metrics.go`: an upload unfinished after an hour counts in `UploadFailures`, a failed transcript in `ProcessingFailures`, and a transcript still waiting or running past the metric's window in `OldProcessingJobs`, which a 60 minute source on the Whisper fallback will do. Only a stack built with the production configuration has alarms on them. Staging has none, and neither would a third stack on its own configuration.
 - A failed transcript has no retry route in the pilot. The transcription queue retries a job whose worker died, Transcribe falls back to local Whisper, and after that the editor writes a WebVTT at version 0 or an operator requeues the job.
+- The share-link guard is the one new line of defence in shared code. Its test has to cover every token route, the watch page and the embed page among them.
 - Segments run up to 10 seconds, so a cut point chosen from them is accurate to a segment, not a word. Word timecodes are a named non-goal.
 - Under b, a staging release during the pilot interrupts processing for a few minutes.
 
