@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Editorial credentials
-The editorial routes SHALL accept only editorial service tokens, checked as a bearer token of at least 32 characters whose SHA-256 is among the configured verifiers. Whenever the routes are not started, because no verifier is configured, transcription is not enabled or the editorial workspace is an MPD managed workspace, every editorial path SHALL answer 404 as JSON. An MPD service token and an MPD import token SHALL NOT be accepted.
+The editorial routes SHALL accept only editorial service tokens, checked as a bearer token of at least 32 characters whose SHA-256 is among the configured verifiers. Whenever the routes are not started, because no verifier is configured, transcription is not enabled or the editorial workspace fails its checks, every editorial path SHALL answer 404 as JSON. An MPD service token and an MPD import token SHALL NOT be accepted.
 
 #### Scenario: A valid editorial token
 - **WHEN** an editorial route is called with a token whose SHA-256 is a configured verifier
@@ -23,11 +23,11 @@ The editorial routes SHALL accept only editorial service tokens, checked as a be
 SendRec SHALL create at most one editorial source for a source ID, and SHALL answer a repeated create with the first source, including when two creates race.
 
 #### Scenario: A new source
-- **WHEN** a create names a source ID not seen before, with content type `video/mp4`, a file size within the upload limit and a duration from 1 to 5400 seconds
+- **WHEN** a create names a source ID not seen before, with content type `video/mp4`, a file size within the upload limit and a duration from 1 to 3600 seconds
 - **THEN** it answers 201 with the source, `status` `uploading`, and one write-once upload link for exactly that many bytes, and the declared duration is stored
 
 #### Scenario: A repeat while the upload is unfinished
-- **WHEN** a create repeats a source ID whose upload is not finalized and began less than 12 hours ago, with the same content type, file size and duration
+- **WHEN** a create repeats a source ID whose upload is not finalized, however long ago it began, with the same content type, file size and duration
 - **THEN** it answers 200 with the same source and a fresh upload link, and no second source exists
 
 #### Scenario: A repeat after finalize
@@ -35,20 +35,16 @@ SendRec SHALL create at most one editorial source for a source ID, and SHALL ans
 - **THEN** it answers 200 with the same source and no upload link
 
 #### Scenario: A repeat with another file
-- **WHEN** a create repeats a source ID that is finalized, or whose upload began less than 12 hours ago, with a different file size, content type or duration
+- **WHEN** a create repeats a source ID with a different file size, content type or duration
 - **THEN** it answers 409 and changes nothing
 
-#### Scenario: A create after the unfinished upload was retired
-- **WHEN** a source's upload was not finalized within 24 hours, the cleanup sweep retired it, and a create names the same source ID, with the same or another file size and duration
-- **THEN** it answers 201 with a new video and a new upload for that source ID, and the source ID maps to the new video only
+#### Scenario: An upload left unfinished for days
+- **WHEN** a source's upload is still not finalized 24 hours after its create and the stale-upload sweep runs
+- **THEN** the source stays `uploading`, and a later create returns a fresh link for the same video
 
-#### Scenario: A repeat late in an unfinished upload
-- **WHEN** a create repeats a source ID whose upload is not finalized and began more than 12 hours ago
-- **THEN** the old video is retired and the answer is 201 with a new video and a new upload, so the link it returns has at least 12 hours before the sweep
-
-#### Scenario: The retired video's files are purged
-- **WHEN** a source was started again and the cleanup later purges the retired video's objects
-- **THEN** the new video's uploaded file is still in storage, because no object key is shared between the two
+#### Scenario: An ordinary recording left unfinished
+- **WHEN** a recording that is not an editorial source is still uploading 24 hours after its create and the sweep runs
+- **THEN** the sweep retires it as it did before this change
 
 #### Scenario: Two creates at once
 - **WHEN** two creates for one new source ID arrive together
@@ -66,7 +62,7 @@ SendRec SHALL accept an editorial upload only as `video/mp4` of at most `MAX_UPL
 - **THEN** it answers 400 and creates nothing
 
 #### Scenario: No duration
-- **WHEN** a create names no duration, or one outside 1 to 5400 seconds
+- **WHEN** a create names no duration, or one outside 1 to 3600 seconds
 - **THEN** it answers 400 and creates nothing
 
 #### Scenario: A second PUT after the file is stored
@@ -92,9 +88,9 @@ SendRec SHALL finalize a source only when the stored file matches the declared s
 - **WHEN** finalize is called and the file is missing or its size or content type differs
 - **THEN** it answers 409 and the source stays `uploading`
 
-#### Scenario: The upload was retired
-- **WHEN** finalize is called for a source whose unfinished upload the cleanup sweep retired
-- **THEN** it answers 409 and queues nothing
+#### Scenario: The file was stored before a lost answer
+- **WHEN** the file is in storage, the caller never finalized, and finalize is called days later
+- **THEN** the source becomes `ready` and its thumbnail and transcript are queued
 
 ### Requirement: A source is stored as uploaded
 SendRec SHALL NOT re-encode, trim or replace the file of an editorial source, and an editorial source SHALL NOT take an encode slot.
@@ -104,7 +100,7 @@ SendRec SHALL NOT re-encode, trim or replace the file of an editorial source, an
 - **THEN** no conversion is queued for it, the conversion sweep does not pick it up, and its stored file stays the uploaded one
 
 ### Requirement: Processing status
-SendRec SHALL report for a source its status, which is `uploading`, `ready` or `retired`, its file size, declared duration, transcript state and transcript version.
+SendRec SHALL report for a source its status, which is `uploading` or `ready`, its file size, declared duration, transcript state and transcript version.
 
 #### Scenario: Before finalize
 - **WHEN** status is read for a source that is still uploading
@@ -122,10 +118,6 @@ SendRec SHALL report for a source its status, which is `uploading`, `ready` or `
 - **WHEN** transcription failed or the file has no audio
 - **THEN** the transcript state is `failed` or `no_audio`
 
-#### Scenario: A retired upload
-- **WHEN** status is read for a source whose unfinished upload the cleanup sweep retired
-- **THEN** it answers 200 with status `retired`
-
 #### Scenario: An unknown source
 - **WHEN** status is read for a source ID that does not exist
 - **THEN** it answers 404
@@ -138,7 +130,7 @@ SendRec SHALL return a ready transcript as ordered segments, each with a start a
 - **THEN** the answer holds its segments in time order, the WebVTT and the transcript version
 
 #### Scenario: No transcript yet
-- **WHEN** the transcript is read before one is stored, or for a retired source
+- **WHEN** the transcript is read before one is stored
 - **THEN** it answers 409
 
 #### Scenario: An unknown source for the transcript
@@ -177,7 +169,7 @@ SendRec SHALL replace a source's transcript with a corrected WebVTT of at most 5
 - **THEN** the transcript is stored and its state becomes `done`
 
 #### Scenario: A write before finalize
-- **WHEN** a corrected WebVTT is written for a source that is still uploading or is retired
+- **WHEN** a corrected WebVTT is written for a source that is still uploading
 - **THEN** it answers 409 and stores nothing
 
 #### Scenario: No version named
@@ -198,6 +190,14 @@ Editorial sources SHALL belong to a workspace that is not an MPD managed workspa
 #### Scenario: An MPD service read
 - **WHEN** an MPD service route is called with an editorial source's video ID
 - **THEN** it answers as for a video it does not know
+
+#### Scenario: A workspace someone else made
+- **WHEN** a workspace with the editorial slug already exists and the editorial service user is not its owner and only member
+- **THEN** the editorial routes are not started, the fault is logged, and every editorial path answers 404 as JSON
+
+#### Scenario: Two tasks start together
+- **WHEN** two tasks enable the routes for the first time at once
+- **THEN** one service user and one workspace exist and both tasks serve the routes
 
 #### Scenario: A managed workspace is configured by mistake
 - **WHEN** the editorial workspace is an MPD managed workspace
