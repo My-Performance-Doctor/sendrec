@@ -127,10 +127,11 @@ func checkNoiseReduction(t *testing.T, plain, filtered string, channels int) {
 func checkPlaybackStreams(t *testing.T, path string, channels int) int {
 	t.Helper()
 	raw, err := exec.CommandContext(t.Context(), "ffprobe", "-v", "error", "-show_entries",
-		"stream=codec_name,width,height,avg_frame_rate,nb_frames,channels,sample_rate,bit_rate", "-of", "json", path).Output()
+		"stream=codec_name,codec_tag_string,width,height,avg_frame_rate,nb_frames,channels,sample_rate,bit_rate", "-of", "json", path).Output()
 	var media struct {
 		Streams []struct {
 			Codec                   string `json:"codec_name"`
+			CodecTag                string `json:"codec_tag_string"`
 			Width, Height, Channels int
 			FPS                     string `json:"avg_frame_rate"`
 			Frames                  string `json:"nb_frames"`
@@ -153,6 +154,11 @@ func checkPlaybackStreams(t *testing.T, path string, channels int) int {
 	}
 	if v.Codec != "h264" || v.Width != 256 || v.Height != 144 || v.FPS != "30/1" || v.Frames != "60" {
 		t.Fatalf("want 60 H.264 frames at 256x144 and 30 fps, got %+v", v)
+	}
+	// Returning the original avc3 upload would score perfectly on fidelity
+	// while skipping the conversion to a stable frame size.
+	if v.CodecTag != "avc1" {
+		t.Fatalf("playback codec tag %q, want avc1", v.CodecTag)
 	}
 	if a.Codec != "aac" || a.Rate != "48000" || a.Channels != channels {
 		t.Fatalf("want 48 kHz AAC with %d channels, got %+v", channels, a)
