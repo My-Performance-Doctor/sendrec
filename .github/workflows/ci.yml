@@ -30,6 +30,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check the deployment result contract
+        run: python3 -B -m unittest discover -s infrastructure/tests -p test_ci_record_job.py
 
       - uses: actions/setup-go@v7
         with:
@@ -90,7 +95,7 @@ jobs:
         # Without an explicit shell, GitHub runs `bash -e` with no pipefail, so
         # piping into tee returns tee's exit code and a failing test passes CI.
         shell: bash
-        run: go clean -cache && go test ./... -race -coverprofile=coverage.out -covermode=atomic | tee test-output.txt
+        run: go test ./... -count=1 -race -coverprofile=coverage.out -covermode=atomic | tee test-output.txt
         env:
           # Tests that need real schema constraints connect here; they skip when
           # this is unset, which is how they behave on a developer machine.
@@ -151,6 +156,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # The runtime base lives in MPD's private ECR, so build Dockerfile.base,
       # including its CA root check, and use that instead. A separate builder
@@ -174,6 +181,38 @@ jobs:
 
       - name: Build image
         run: docker build --build-arg BASE_IMAGE=sendrec-base:ci -t sendrec:ci .
+
+      # Compile just the test binary in the cached Go build stage. Run it as
+      # the app user with the runtime codecs and model, without network access.
+      - name: Measure playback in the built image
+        shell: bash
+        run: |
+          docker build --target backend --build-arg BASE_IMAGE=sendrec-base:ci -t sendrec-builder:ci .
+          checks="$RUNNER_TEMP/playback"
+          mkdir -p "$checks"
+          docker run --rm --network none -e CGO_ENABLED=0 -v "$checks:/checks" \
+            sendrec-builder:ci go test -c -o /checks/video.test ./internal/video
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m \
+            -v "$checks:/checks:ro" --entrypoint /checks/video.test \
+            -e CI=true -e SENDREC_TEST_RNNOISE_MODEL=/app/models/std.rnnn \
+            sendrec:ci -test.run '^TestPlaybackQuality$' -test.v -test.timeout 90s | tee "$RUNNER_TEMP/playback.log"
+
+          # A Go test filter that matches nothing still exits successfully.
+          for source in mono_MP4 stereo_MP4 mono_WebM stereo_WebM; do
+            grep -Fq -- "--- PASS: TestPlaybackQuality/$source/noise_reduction (" "$RUNNER_TEMP/playback.log"
+          done
+
+          {
+            echo '### Playback quality on generated media'
+            echo 'Each input has 60 frames at 30 fps with two timed tones. Compare audio fidelity with the fixed AAC reference. Noise reduction measures the quiet interval between tones.'
+            echo
+            echo '```'
+            sed -nE '
+              s|^=== RUN +TestPlaybackQuality/([^/]+)$|\1|p
+              s/^ +playback_quality_test\.go:[0-9]+: ((luma PSNR|audio|noise reduction) [0-9].*)$/  \1/p
+            ' "$RUNNER_TEMP/playback.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   e2e:
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
