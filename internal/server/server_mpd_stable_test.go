@@ -283,3 +283,25 @@ func TestMPDStableRouteLeavesOtherShapesToTheWebApp(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMPDResultRouteRedactsEvenUnknownCredentials(t *testing.T) {
+	srv, db := stableServer(t)
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	proof := stableToken("unknown result")
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		db.ExpectQuery("FROM mpd_result_tokens").WithArgs(stableDigest(proof), stableTenant, stableWorkspace).WillReturnError(pgx.ErrNoRows)
+		w := stableSend(srv, method, "198.51.100.38:1234", "result/"+proof)
+		if w.Code != 404 || w.Header().Get("Cache-Control") != "private, no-store" || w.Body.Len() != 0 {
+			t.Fatalf("unexpected delivery status %d", w.Code)
+		}
+	}
+	if strings.Contains(logs.String(), proof) || !strings.Contains(logs.String(), "path=/api/mpd/playback/{redacted}") {
+		t.Fatal("unredacted result path")
+	}
+	if err := db.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -17,14 +17,24 @@ import (
 type expiryStorage struct {
 	*mockStorage
 	expiries []time.Duration
+	noStore  []bool
 }
 
 func (s *expiryStorage) GenerateDownloadURL(_ context.Context, _ string, expiry time.Duration) (string, error) {
 	s.expiries = append(s.expiries, expiry)
+	s.noStore = append(s.noStore, false)
 	return "https://storage.example.test/media", nil
+}
+func (s *expiryStorage) GenerateDownloadURLNoStore(_ context.Context, _ string, expiry time.Duration) (string, error) {
+	s.expiries = append(s.expiries, expiry)
+	s.noStore = append(s.noStore, true)
+	return "https://storage.example.test/media?no-store=1", nil
 }
 func (s *expiryStorage) GenerateDownloadURLWithDisposition(ctx context.Context, key, _ string, expiry time.Duration) (string, error) {
 	return s.GenerateDownloadURL(ctx, key, expiry)
+}
+func (s *expiryStorage) GenerateDownloadURLWithDispositionNoStore(ctx context.Context, key, _ string, expiry time.Duration) (string, error) {
+	return s.GenerateDownloadURLNoStore(ctx, key, expiry)
 }
 
 type countedMediaDB struct {
@@ -48,20 +58,27 @@ func TestMPDMediaScopePersistsWithoutFeatureFlags(t *testing.T) {
 	h.storage = s
 	h.BoundMPDMediaURLs()
 	for _, c := range []struct {
-		key  string
-		want time.Duration
-	}{{"synthetic.mp4", 5 * time.Minute}, {"legacy.mp4", time.Hour}, {"branding/logo.png", time.Hour}} {
+		key         string
+		want        time.Duration
+		wantNoStore bool
+	}{{"synthetic.mp4", 5 * time.Minute, true}, {"legacy.mp4", time.Hour, false}, {"branding/logo.png", time.Hour, false}} {
 		if _, err := h.storage.GenerateDownloadURL(ctx, c.key, time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		if got := s.expiries[len(s.expiries)-1]; got != c.want {
 			t.Fatalf("%s expiry %s, want %s", c.key, got, c.want)
 		}
+		if gotNS := s.noStore[len(s.noStore)-1]; gotNS != c.wantNoStore {
+			t.Fatalf("%s noStore=%v, want %v", c.key, gotNS, c.wantNoStore)
+		}
 		if _, err := h.storage.GenerateDownloadURLWithDisposition(ctx, c.key, "download.mp4", time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		if got := s.expiries[len(s.expiries)-1]; got != c.want {
 			t.Fatalf("disposition %s expiry %s", c.key, got)
+		}
+		if gotNS := s.noStore[len(s.noStore)-1]; gotNS != c.wantNoStore {
+			t.Fatalf("disposition %s noStore=%v, want %v", c.key, gotNS, c.wantNoStore)
 		}
 	}
 	mustExec(t, db, `UPDATE videos SET share_password='synthetic-hash' WHERE id=$1`, id)
@@ -157,6 +174,9 @@ func TestMPDMixedPlaylistScopesEachPersistedRecording(t *testing.T) {
 	})).ServeHTTP(rec, req)
 	if rec.Code != 204 {
 		t.Fatalf("playlist response %d %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "private, no-store" || len(store.noStore) != 2 || !store.noStore[0] || store.noStore[1] {
+		t.Fatal("mixed playlist did not respect recording membership")
 	}
 	if len(store.expiries) != 2 || store.expiries[0] != 5*time.Minute || store.expiries[1] != time.Hour {
 		t.Fatalf("playlist expiry %v", store.expiries)

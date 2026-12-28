@@ -49,6 +49,8 @@ func (s *Server) registerMPDMediaRoutes(cfg Config) {
 		r.Post("/retry", adapter.Retry)
 		// Media signing shares a bucket after authentication.
 		r.With(playbackLimiter.Middleware).Post("/playback", adapter.PlaybackMedia)
+		r.With(playbackLimiter.Middleware).Get("/result-assets", adapter.ResultAssets)
+		r.With(playbackLimiter.Middleware).Post("/result-playback", adapter.IssueResultPlayback)
 	})
 	s.router.With(adapter.Authenticate, playbackLimiter.Middleware).
 		Post(mpdPostersPath, adapter.Posters)
@@ -58,6 +60,9 @@ func (s *Server) registerMPDMediaRoutes(cfg Config) {
 		ratelimit.NewLimiter(mpdStableMissRate, mpdStableMissBurst))
 	s.router.Method(http.MethodGet, "/api/mpd/playback/{playbackToken}", stable)
 	s.router.Method(http.MethodHead, "/api/mpd/playback/{playbackToken}", stable)
+	result := adapter.ResultPlayback(ratelimit.NewLimiter(mpdStableTokenRate, mpdStableTokenBurst), ratelimit.NewLimiter(mpdStableMissRate, mpdStableMissBurst))
+	s.router.Method(http.MethodGet, "/api/mpd/playback/result/{playbackToken}", result)
+	s.router.Method(http.MethodHead, "/api/mpd/playback/result/{playbackToken}", result)
 	// SNDR-1's operator import, off unless its own tokens and owner are configured.
 	if cfg.MPDImport.Enabled() {
 		importer := s.videoHandler.MPDImporter(cfg.MPDImport)

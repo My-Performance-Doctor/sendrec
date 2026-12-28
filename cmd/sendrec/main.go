@@ -214,6 +214,10 @@ func main() {
 		ProcessingProgress:           strictBool("MPD_PROCESSING_PROGRESS_ENABLED", false),
 		WatchShare:                   strictBool("MPD_WATCH_SHARE_ENABLED", false),
 	}
+	serviceConfig.ResultAuthority, err = video.NewResultAuthority(serviceConfig, os.Getenv("MPD_RESULT_AUTHORITY_ORIGIN"), os.Getenv("MPD_RESULT_AUTHORITY_TOKEN"))
+	if err != nil {
+		log.Fatal("invalid result authority configuration")
+	}
 	// The staff preview dates recordings in the clinic's zone, as Staff OS lists them.
 	clinicZone, err := time.LoadLocation(getEnv("MPD_CLINIC_TIMEZONE", video.DefaultClinicZone))
 	if err != nil {

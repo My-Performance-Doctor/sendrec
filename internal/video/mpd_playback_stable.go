@@ -154,7 +154,7 @@ func (a *MPDAdapter) stablePlayback(w http.ResponseWriter, r *http.Request, toke
 		respond(http.StatusTooManyRequests, "token limited")
 		return
 	}
-	link, err := a.h.storage.GenerateDownloadURL(r.Context(), p.file, mpdPlaybackExpiry)
+	link, err := a.h.storage.GenerateDownloadURLNoStore(knownMPDObject(r.Context(), p.file, true), p.file, mpdPlaybackExpiry)
 	if err != nil {
 		respond(http.StatusServiceUnavailable, "signing failed")
 		return

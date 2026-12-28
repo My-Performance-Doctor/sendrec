@@ -1650,7 +1650,7 @@ func (noManagedVideo) Scan(...any) error { return pgx.ErrNoRows }
 
 func (unmanagedRow) Scan(dest ...any) error { *(dest[0].(*bool)) = false; return nil }
 func (db unmanagedDB) QueryRow(ctx context.Context, q string, args ...any) pgx.Row {
-	if strings.HasPrefix(q, "SELECT s.published,s.deleted_at,v.share_password") {
+	if strings.HasPrefix(q, "SELECT s.published AND s.result_policy IS DISTINCT FROM 'exclusive',s.deleted_at,v.share_password") {
 		return noManagedVideo{}
 	}
 	if strings.HasPrefix(q, "SELECT EXISTS(SELECT 1 FROM mpd_external_identities") || strings.HasPrefix(q, "SELECT EXISTS(SELECT 1 FROM mpd_managed_workspaces") {

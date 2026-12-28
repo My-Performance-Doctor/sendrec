@@ -20,7 +20,7 @@ import (
 const mpdPlaybackExpiry = 5 * time.Minute
 
 func (a *MPDAdapter) signPoster(ctx context.Context, key string) (string, error) {
-	return a.h.storage.GenerateDownloadURLNoStore(ctx, key, mpdPlaybackExpiry)
+	return a.h.storage.GenerateDownloadURLNoStore(knownMPDObject(ctx, key, true), key, mpdPlaybackExpiry)
 }
 
 type MPDPlaybackMedia struct {
@@ -79,7 +79,9 @@ const mpdPlayableColumns = `s.media_version,s.deleted_at,v.status='ready',
  THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=s.video_id) ELSE false END,
  v.file_key,NULLIF(v.thumbnail_key,''),NULLIF(v.transcript_key,''),v.duration`
 
-const mpdPlayableScope = `s.tenant_id=$2 AND v.organization_id=$3
+const mpdPlayableScope = `s.result_policy IS NULL AND ` + mpdRecordingScope
+
+const mpdRecordingScope = `s.tenant_id=$2 AND v.organization_id=$3
  AND EXISTS(SELECT 1 FROM mpd_managed_workspaces w WHERE w.organization_id=$3 AND w.tenant_id=s.tenant_id)`
 
 func (p *mpdPlayable) dest() []any {
@@ -176,7 +178,7 @@ func (a *MPDAdapter) PlaybackMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil && p.transcript != nil {
 		body.TranscriptURL = new(string)
-		*body.TranscriptURL, err = a.h.storage.GenerateDownloadURL(r.Context(), *p.transcript, mpdPlaybackExpiry)
+		*body.TranscriptURL, err = a.h.storage.GenerateDownloadURLNoStore(knownMPDObject(r.Context(), *p.transcript, true), *p.transcript, mpdPlaybackExpiry)
 	}
 	if err != nil {
 		outcome(503, "media unavailable")
@@ -186,7 +188,9 @@ func (a *MPDAdapter) PlaybackMedia(w http.ResponseWriter, r *http.Request) {
 	token := randomProof()
 	var expires time.Time
 	err = a.h.db.QueryRow(r.Context(), `INSERT INTO mpd_playback_tokens(token_hash,video_id,media_version,tenant_id,workspace_id,expires_at)
- VALUES($1,$2,$3,$4,$5,now()+$6::integer*interval '1 second') RETURNING expires_at`,
+ SELECT $1,s.video_id,s.media_version,s.tenant_id,$5,now()+$6::integer*interval '1 second'
+ FROM mpd_video_state s WHERE s.video_id=$2 AND s.media_version=$3 AND s.tenant_id=$4
+ AND s.result_policy IS NULL AND s.published AND s.deleted_at IS NULL FOR SHARE RETURNING expires_at`,
 		tokenDigest(token), id, p.media, a.cfg.TenantID, a.cfg.WorkspaceID, int(mpdPlaybackTokenLife(p.duration).Seconds())).Scan(&expires)
 	if err != nil {
 		respond(503, "token not stored", "media unavailable")

@@ -8,6 +8,7 @@ import (
 	"github.com/sendrec/sendrec/internal/database"
 	"github.com/sendrec/sendrec/internal/mpd"
 	objectstore "github.com/sendrec/sendrec/internal/storage"
+
 	"net/http"
 	"strings"
 	"time"
@@ -29,7 +30,7 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 		managedTokens := map[string]bool{}
 		currentLegacy := false
 		if strings.Contains(r.URL.Path, "/playlist/") {
-			rows, err := h.db.Query(r.Context(), `SELECT v.share_token,s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at
+			rows, err := h.db.Query(r.Context(), `SELECT v.share_token,s.published AND s.result_policy IS DISTINCT FROM 'exclusive',s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at
 				FROM playlists p JOIN playlist_videos pv ON pv.playlist_id=p.id JOIN videos v ON v.id=pv.video_id
 				JOIN mpd_video_state s ON s.video_id=v.id WHERE p.share_token=$1
 				AND NOT EXISTS (SELECT 1 FROM mpd_hidden_vimeo_imports i WHERE i.video_id=v.id)`, token)
@@ -50,6 +51,7 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 					return
 				}
 				managedTokens[share] = true
+				w.Header().Set("Cache-Control", "private, no-store")
 				if password == nil || patientLinkClosed(published, deleted, expires, time.Now()) != "" {
 					httputil.WriteError(w, 403, "a playlist recording requires individual access")
 					return
@@ -69,7 +71,7 @@ func (h *Handler) MPDPublicAccess(next http.Handler) http.Handler {
 			var email bool
 			var expires *time.Time
 			var mode string
-			err := h.db.QueryRow(r.Context(), `SELECT s.published,s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at,
+			err := h.db.QueryRow(r.Context(), `SELECT s.published AND s.result_policy IS DISTINCT FROM 'exclusive',s.deleted_at,v.share_password,v.email_gate_enabled,v.share_expires_at,
 				s.access_mode,CASE WHEN s.access_mode='legacy_link_only'
 				THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=v.id) ELSE false END
 				FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE v.share_token=$1`, token).
@@ -155,51 +157,73 @@ func knownMPDObject(ctx context.Context, key string, managed bool) context.Conte
 	return context.WithValue(ctx, mpdKnownObjectsKey{}, map[string]bool{key: managed})
 }
 
+type dispositionNoStoreStorage interface {
+	GenerateDownloadURLWithDispositionNoStore(ctx context.Context, key string, filename string, expiry time.Duration) (string, error)
+}
+
 type boundedMPDStorage struct {
 	ObjectStorage
 	db database.DBTX
 }
 
 // Policy follows persisted recording membership, even when MPD flags are off.
-// Explicit per-row state avoids another lookup when a list already loaded it.
-func (s boundedMPDStorage) downloadExpiry(ctx context.Context, key string, expiry time.Duration) (time.Duration, error) {
-	if expiry <= 5*time.Minute {
-		return expiry, nil
-	}
+// Explicit per-row state avoids another lookup when a list or batch already loaded it.
+// Classification runs regardless of requested lifetime so every managed object gets
+// both the five-minute cap and ResponseCacheControl: private, no-store.
+func (s boundedMPDStorage) managedScope(ctx context.Context, key string) (bool, error) {
 	known, _ := ctx.Value(mpdKnownObjectsKey{}).(map[string]bool)
-	managed, ok := known[key]
-	if !ok {
-		err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE $1 IN (v.file_key,v.thumbnail_key,v.transcript_key,v.webcam_key))`, key).Scan(&managed)
-		if err != nil {
-			return 0, err
-		}
+	if managed, ok := known[key]; ok {
+		return managed, nil
 	}
-	if managed {
-		return 5 * time.Minute, nil
+	var managed bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM videos v JOIN mpd_video_state s ON s.video_id=v.id WHERE $1 IN (v.file_key,v.thumbnail_key,v.transcript_key,v.webcam_key))`, key).Scan(&managed)
+	if err != nil {
+		return false, err
 	}
-	return expiry, nil
+	return managed, nil
 }
+
+func cappedMPDExpiry(expiry time.Duration, managed bool) time.Duration {
+	if managed && expiry > 5*time.Minute {
+		return 5 * time.Minute
+	}
+	return expiry
+}
+
 func (s boundedMPDStorage) GenerateDownloadURL(ctx context.Context, key string, expiry time.Duration) (string, error) {
-	expiry, err := s.downloadExpiry(ctx, key, expiry)
+	managed, err := s.managedScope(ctx, key)
 	if err != nil {
 		return "", err
+	}
+	if managed {
+		return s.ObjectStorage.GenerateDownloadURLNoStore(ctx, key, cappedMPDExpiry(expiry, true))
 	}
 	return s.ObjectStorage.GenerateDownloadURL(ctx, key, expiry)
 }
+
 func (s boundedMPDStorage) GenerateDownloadURLNoStore(ctx context.Context, key string, expiry time.Duration) (string, error) {
-	expiry, err := s.downloadExpiry(ctx, key, expiry)
+	managed, err := s.managedScope(ctx, key)
 	if err != nil {
 		return "", err
 	}
-	return s.ObjectStorage.GenerateDownloadURLNoStore(ctx, key, expiry)
+	return s.ObjectStorage.GenerateDownloadURLNoStore(ctx, key, cappedMPDExpiry(expiry, managed))
 }
+
 func (s boundedMPDStorage) GenerateDownloadURLWithDisposition(ctx context.Context, key, filename string, expiry time.Duration) (string, error) {
-	expiry, err := s.downloadExpiry(ctx, key, expiry)
+	managed, err := s.managedScope(ctx, key)
 	if err != nil {
 		return "", err
+	}
+	if managed {
+		capped := cappedMPDExpiry(expiry, true)
+		if noStore, ok := s.ObjectStorage.(dispositionNoStoreStorage); ok {
+			return noStore.GenerateDownloadURLWithDispositionNoStore(ctx, key, filename, capped)
+		}
+		return "", errors.New("private attachment signing unavailable")
 	}
 	return s.ObjectStorage.GenerateDownloadURLWithDisposition(ctx, key, filename, expiry)
 }
+
 func (h *Handler) BoundMPDMediaURLs() {
 	h.storage = boundedMPDStorage{ObjectStorage: h.storage, db: h.db}
 }
@@ -222,7 +246,11 @@ func (h *Handler) RenewWatchMedia(w http.ResponseWriter, r *http.Request) {
 	if !managedShare(r.Context(), token) && !h.enforceWatchAccess(w, r, token, password, email) {
 		return
 	}
-	url, err := h.storage.GenerateDownloadURL(r.Context(), file, 5*time.Minute)
+	fileCtx := r.Context()
+	if tokens, ok := r.Context().Value(mpdManagedTokensKey{}).(map[string]bool); ok {
+		fileCtx = knownMPDObject(r.Context(), file, tokens[token])
+	}
+	url, err := h.storage.GenerateDownloadURL(fileCtx, file, 5*time.Minute)
 	if err != nil {
 		httputil.WriteError(w, 503, "media unavailable")
 		return
@@ -230,7 +258,11 @@ func (h *Handler) RenewWatchMedia(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var captions string
 	if transcript != nil {
-		captions, _ = h.storage.GenerateDownloadURL(r.Context(), *transcript, 5*time.Minute)
+		captionCtx := r.Context()
+		if tokens, ok := r.Context().Value(mpdManagedTokensKey{}).(map[string]bool); ok {
+			captionCtx = knownMPDObject(r.Context(), *transcript, tokens[token])
+		}
+		captions, _ = h.storage.GenerateDownloadURL(captionCtx, *transcript, 5*time.Minute)
 	}
 	if legacyLinkRequest(r.Context()) {
 		httputil.RecordLegacyRenewal(r.Context(), token)

@@ -85,7 +85,7 @@ func loggedPath(path string) string {
 			return path
 		}
 		switch action {
-		case "transcript", "password", "publication", "patient-summary", "retry", "playback":
+		case "transcript", "password", "publication", "patient-summary", "retry", "playback", "result-assets", "result-playback":
 			return "/api/integrations/mpd/videos/{invalid}/" + action
 		default:
 			return "/api/integrations/mpd/videos/{invalid}"

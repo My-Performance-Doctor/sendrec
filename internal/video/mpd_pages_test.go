@@ -272,7 +272,7 @@ func assertManagedLinkUnavailable(t *testing.T, published bool, deleted, expires
 	handler := NewHandler(mock, &mockStorage{}, testBaseURL, 0, 0, 0, 0, testHMACSecret, false)
 	const shareToken = "unavailable1"
 	expectState := func() {
-		mock.ExpectQuery(`SELECT s.published,s.deleted_at`).WithArgs(shareToken).WillReturnRows(
+		mock.ExpectQuery(`SELECT s.published AND s.result_policy IS DISTINCT FROM 'exclusive',s.deleted_at`).WithArgs(shareToken).WillReturnRows(
 			pgxmock.NewRows([]string{"published", "deleted_at", "share_password", "email_gate_enabled", "share_expires_at", "access_mode", "current_legacy"}).
 				AddRow(published, deleted, (*string)(nil), false, expires, "password_required", false))
 	}

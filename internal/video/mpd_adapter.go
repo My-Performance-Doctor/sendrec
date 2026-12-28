@@ -28,6 +28,8 @@ type MPDServiceConfig struct {
 	TenantID    string
 	// Hex SHA-256 verifiers, current and optionally previous during rotation.
 	TokenHashes []string
+	// ResultAuthority stays nil until the separate decision service is configured.
+	ResultAuthority *ResultAuthority
 	// Separate operator credential. An empty list disables legacy admission.
 	LegacyPublicationTokenHashes []string
 	// ProcessingProgress puts `processing` on the metadata response. Off by
@@ -116,7 +118,7 @@ func (a *MPDAdapter) readMetadata(ctx context.Context, db database.DBTX, id stri
 	query := `SELECT s.video_id,s.owner_staff_id,s.tenant_id,s.media_version,
  CASE WHEN s.deleted_at IS NOT NULL THEN 'deleted' WHEN v.status='ready' THEN 'ready' ELSE 'processing' END,
  s.published,s.published_at,COALESCE(v.share_password IS NOT NULL,false),
- COALESCE(v.share_token,''),s.access_mode,CASE WHEN s.access_mode='legacy_link_only'
+ CASE WHEN s.result_policy='exclusive' THEN '' ELSE COALESCE(v.share_token,'') END,s.access_mode,CASE WHEN s.access_mode='legacy_link_only'
  THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links l WHERE l.video_id=s.video_id) ELSE false END`
 	dest := []any{&m.VideoID, &m.OwnerStaffID, &m.TenantID, &m.MediaVersion, &m.Status, &m.Published, &m.PublishedAt, &m.PasswordProtected, &share, &mode, &currentLegacy}
 	if captionShape != nil {
@@ -173,7 +175,7 @@ func (a *MPDAdapter) currentLinks(ctx context.Context, db database.DBTX, id stri
 	var protected, currentLegacy bool
 	if err := db.QueryRow(ctx, `SELECT share_token,share_password IS NOT NULL,
 		CASE WHEN $2 THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links WHERE video_id=$1) ELSE false END
-		FROM videos WHERE id=$1`, id, m.AccessMode == legacyLinkOnly).
+		FROM videos WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM mpd_video_state WHERE video_id=$1 AND result_policy='exclusive')`, id, m.AccessMode == legacyLinkOnly).
 		Scan(&share, &protected, &currentLegacy); err != nil {
 		return nil, err
 	}
