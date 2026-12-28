@@ -22,7 +22,7 @@ Use the existing MPD service bearer and the configured workspace for both calls.
 
 ## Reader behaviour
 
-Approved full GET and HEAD return 200. HEAD includes length without a body. A single byte range returns 206 with exact length and `Content-Range`. Invalid or unsatisfiable ranges return 416. No validator is exposed, so an `If-Range` request receives the full representation. Every response sets `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`. Denials return 404, limits 429 and dependency failures 503 without a media body or redirect. A transfer already authorised can finish. A new request must pass again.
+Approved full GET and HEAD return 200. HEAD includes length without a body. A single byte range returns 206 with exact length and `Content-Range`. Invalid or unsatisfiable ranges return 416. No validator is exposed, so an `If-Range` request receives the full representation. Every response sets `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`. Denials return 404, limits 429 and dependency failures 503 without a media body or redirect. A transfer already authorised can finish. A new request must pass again. Transfers making progress refresh the two-minute write deadline. A stalled player must start another request.
 
 ## Verification and rollback
 

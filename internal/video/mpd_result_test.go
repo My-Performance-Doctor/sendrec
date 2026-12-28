@@ -400,3 +400,54 @@ func TestMPDResultRequestLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestMPDResultLongRecordingUsesStoredExpiry(t *testing.T) {
+	f := newResultFixture(t, "independent")
+	f.exec(`UPDATE videos SET duration=3600 WHERE id=$1`)
+	req := f.selection(t, resultGrantA)
+	req.ExpiresAt = time.Now().Add(2 * time.Hour)
+	w := f.service(&req)
+	var issued resultMedia
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &issued) != nil {
+		t.Fatalf("long recording status %d", w.Code)
+	}
+	var matches bool
+	if err := f.a.h.db.QueryRow(t.Context(), `SELECT count(*)=3 AND bool_and(expires_at=$2 AND expires_at=date_trunc('second',issued_at+interval '1 hour')) FROM mpd_result_tokens WHERE video_id=$1`, f.id, issued.ExpiresAt).Scan(&matches); err != nil || !matches {
+		t.Fatal("links outlived stored expiry")
+	}
+}
+
+func TestMPDResultExclusiveReplayRefusesOldReceipt(t *testing.T) {
+	f := newResultFixture(t, "")
+	const publish = `{"published":true,"mediaVersion":1}`
+	if w := adapterRequest(f.a, f.id, "publication", publish, "1", "earlier"); w.Code != 200 {
+		t.Fatalf("publish %d", w.Code)
+	}
+	f.exec(`UPDATE mpd_video_state SET result_policy='exclusive' WHERE video_id=$1`)
+	if w := adapterRequest(f.a, f.id, "publication", publish, "1", "earlier"); w.Code != 409 || strings.Contains(w.Body.String(), "watchUrl") {
+		t.Fatalf("retired credential replay %d", w.Code)
+	}
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	calls int
+}
+
+func (d *deadlineRecorder) SetWriteDeadline(time.Time) error { d.calls++; return nil }
+
+func TestMPDResultProgressExtendsWriteDeadline(t *testing.T) {
+	d := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	body := &activeTransfer{writer: d, controller: http.NewResponseController(d)}
+	for _, part := range []string{"12", "34", "56"} {
+		if part == "56" {
+			body.next = time.Now().Add(-time.Second)
+		}
+		if _, err := body.Write([]byte(part)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d.calls != 2 || d.Body.String() != "123456" {
+		t.Fatal("deadline did not follow progress")
+	}
+}

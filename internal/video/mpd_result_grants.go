@@ -183,10 +183,7 @@ func (a *MPDAdapter) IssueResultPlayback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	expiry := time.Now().Add(mpdPlaybackTokenLife(p.duration))
-	if req.ExpiresAt.Before(expiry) {
-		expiry = req.ExpiresAt
-	}
+	expiry := req.ExpiresAt
 	if p.expires != nil && p.expires.Before(expiry) {
 		expiry = *p.expires
 	}
@@ -205,26 +202,26 @@ func (a *MPDAdapter) IssueResultPlayback(w http.ResponseWriter, r *http.Request)
 	}
 	// Lock the exact revision for this single statement. A concurrent closure either wins
 	// before insertion or retires the inserted tokens in the same transaction as the edit.
-	tag, err := a.h.db.Exec(ctx, `WITH current AS (
+	// Compute the lifetime against the same clock as issued_at and return the stored deadline.
+	var stored time.Time
+	err = a.h.db.QueryRow(ctx, `WITH current AS (
  SELECT s.video_id FROM mpd_video_state s JOIN videos v ON v.id=s.video_id
  WHERE s.video_id=$1 AND `+mpdRecordingScope+` AND s.result_revision=$4 AND s.published AND s.deleted_at IS NULL
  AND $5::timestamptz>now() FOR SHARE OF s
  )
  INSERT INTO mpd_result_tokens(token_hash,kind,video_id,tenant_id,workspace_id,revision,expires_at,
  grant_id,approval_id,media_version,asset_id)
- SELECT token_hash,kind,video_id,$2,$3,$4,$5,$6,$7,$8,$9 FROM current CROSS JOIN
- unnest($10::text[],$11::text[]) AS u(token_hash,kind)`,
-		id, a.cfg.TenantID, a.cfg.WorkspaceID, p.revision, expiry, req.GrantID, req.ApprovalID, p.media, req.AssetID, hashes, kinds)
+ SELECT token_hash,kind,video_id,$2,$3,$4,
+ LEAST($5,date_trunc('second',now()+$12::integer * interval '1 second')),
+ $6,$7,$8,$9 FROM current CROSS JOIN
+ unnest($10::text[],$11::text[]) AS u(token_hash,kind) RETURNING expires_at`,
+		id, a.cfg.TenantID, a.cfg.WorkspaceID, p.revision, expiry, req.GrantID, req.ApprovalID, p.media, req.AssetID, hashes, kinds, int(mpdPlaybackTokenLife(p.duration).Seconds())).Scan(&stored)
 	if err != nil {
-		w.WriteHeader(503)
-		return
-	}
-	if tag.RowsAffected() != int64(len(assets)) {
-		w.WriteHeader(404)
+		w.WriteHeader(resultFailure(err))
 		return
 	}
 	body := resultMedia{MPDPlaybackMedia: MPDPlaybackMedia{VideoID: id, MediaVersion: p.media, ContentType: "video/mp4",
-		ExpiresAt: expiry, VideoURL: links["video"]}, GrantID: req.GrantID, ApprovalID: req.ApprovalID, AssetID: req.AssetID}
+		ExpiresAt: stored.UTC(), VideoURL: links["video"]}, GrantID: req.GrantID, ApprovalID: req.ApprovalID, AssetID: req.AssetID}
 	if p.duration > 0 {
 		body.DurationSeconds = &p.duration
 	}

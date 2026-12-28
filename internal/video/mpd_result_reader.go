@@ -2,6 +2,7 @@ package video
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -143,10 +144,29 @@ func (a *MPDAdapter) deliver(w http.ResponseWriter, r *http.Request, t resultTic
 	}
 	if body != nil {
 		// A broken upstream must be observable as a truncated response. Do not append an error body.
-		if _, err := io.CopyN(w, body, end-start+1); err != nil {
+		if _, err := io.CopyN(&activeTransfer{writer: w, controller: http.NewResponseController(w)}, body, end-start+1); err != nil {
 			panic(http.ErrAbortHandler)
 		}
 	}
+}
+
+// activeTransfer keeps the server's two-minute write limit for a stalled viewer.
+// Reset it as the player makes progress, so a long response can finish.
+type activeTransfer struct {
+	writer     io.Writer
+	controller *http.ResponseController
+	next       time.Time
+}
+
+func (t *activeTransfer) Write(p []byte) (int, error) {
+	now := time.Now()
+	if !now.Before(t.next) {
+		if err := t.controller.SetWriteDeadline(now.Add(2 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return 0, err
+		}
+		t.next = now.Add(30 * time.Second)
+	}
+	return t.writer.Write(p)
 }
 
 // resultRange supports one inclusive byte range. HEAD describes the whole representation.

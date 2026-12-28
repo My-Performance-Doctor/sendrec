@@ -177,6 +177,9 @@ func (a *MPDAdapter) currentLinks(ctx context.Context, db database.DBTX, id stri
 		CASE WHEN $2 THEN EXISTS(SELECT 1 FROM mpd_current_legacy_links WHERE video_id=$1) ELSE false END
 		FROM videos WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM mpd_video_state WHERE video_id=$1 AND result_policy='exclusive')`, id, m.AccessMode == legacyLinkOnly).
 		Scan(&share, &protected, &currentLegacy); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errMutationRefused{409, "stale publication receipt"}
+		}
 		return nil, err
 	}
 	if managedLinkBlocked(m.AccessMode, protected, currentLegacy) {
