@@ -278,7 +278,7 @@ func processTranscription(ctx context.Context, db database.DBTX, storage ObjectS
 		setFailed()
 		return
 	}
-	if err := storage.UploadFile(ctx, transcriptKey, tmpVTTPath, "text/vtt"); err != nil {
+	if err := uploadDerivative(ctx, db, storage, videoID, transcriptKey, tmpVTTPath, "text/vtt"); err != nil {
 		slog.Error("transcribe: failed to upload VTT", "video_id", videoID, "error", err)
 		discardReplacement(ctx, db, transcriptKey)
 		setFailed()

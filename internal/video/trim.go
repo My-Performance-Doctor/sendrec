@@ -98,7 +98,7 @@ func replaceWithEdit(ctx context.Context, db database.DBTX, storage ObjectStorag
 		slog.Error(job+": failed to record edited video", "video_id", videoID, "error", err)
 		return false
 	}
-	if err := storage.UploadFile(ctx, newKey, outputPath, contentType); err != nil {
+	if err := uploadDerivative(ctx, db, storage, videoID, newKey, outputPath, contentType); err != nil {
 		slog.Error(job+": failed to upload edited video", "video_id", videoID, "error", err)
 		discardReplacement(ctx, db, newKey)
 		return false

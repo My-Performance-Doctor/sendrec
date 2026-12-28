@@ -20,7 +20,8 @@ import (
 const maxThumbnailUploadBytes = 2 * 1024 * 1024 // 2MB
 
 type thumbnailUploadResponse struct {
-	UploadURL string `json:"uploadUrl"`
+	UploadURL     string            `json:"uploadUrl"`
+	UploadHeaders map[string]string `json:"uploadHeaders,omitempty"`
 	// Sent back to CompleteThumbnail once the upload is done. The version is
 	// the content the thumbnail was chosen for.
 	ThumbnailKey string `json:"thumbnailKey"`
@@ -52,9 +53,10 @@ func (h *Handler) UploadThumbnail(w http.ResponseWriter, r *http.Request) {
 	var assetStem string
 	var videoOwnerID string
 	var version int
+	var managed bool
 	err := h.db.QueryRow(r.Context(),
-		`SELECT `+recordingAssetStem+`, user_id, media_version FROM videos WHERE `+where, args...,
-	).Scan(&assetStem, &videoOwnerID, &version)
+		`SELECT `+recordingAssetStem+`, user_id, media_version, EXISTS(SELECT 1 FROM mpd_video_state WHERE video_id=videos.id) FROM videos WHERE `+where, args...,
+	).Scan(&assetStem, &videoOwnerID, &version, &managed)
 	if err != nil {
 		httputil.WriteError(w, http.StatusNotFound, "video not found")
 		return
@@ -69,14 +71,21 @@ func (h *Handler) UploadThumbnail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	uploadURL, err := h.storage.GenerateUploadURL(r.Context(), thumbKey, req.ContentType, req.ContentLength, 15*time.Minute)
+	var uploadURL string
+	var headers map[string]string
+	if managed {
+		w.Header().Set("Cache-Control", "private, no-store")
+		uploadURL, headers, err = h.managedUploadURL(r.Context(), thumbKey, req.ContentType, req.ContentLength, 15*time.Minute)
+	} else {
+		uploadURL, err = h.storage.GenerateUploadURL(r.Context(), thumbKey, req.ContentType, req.ContentLength, 15*time.Minute)
+	}
 	if err != nil {
 		discardReplacement(r.Context(), h.db, thumbKey)
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to generate upload URL")
 		return
 	}
 
-	httputil.WriteJSON(w, http.StatusOK, thumbnailUploadResponse{UploadURL: uploadURL, ThumbnailKey: thumbKey, MediaVersion: version})
+	httputil.WriteJSON(w, http.StatusOK, thumbnailUploadResponse{UploadURL: uploadURL, UploadHeaders: headers, ThumbnailKey: thumbKey, MediaVersion: version})
 }
 
 var thumbnailUploadTypes = map[string]bool{"image/jpeg": true, "image/png": true, "image/webp": true}
@@ -289,7 +298,7 @@ func GenerateThumbnail(ctx context.Context, db database.DBTX, storage ObjectStor
 		retry = true
 		return
 	}
-	if err := storage.UploadFile(ctx, thumbnailKey, tmpThumbPath, "image/jpeg"); err != nil {
+	if err := uploadDerivative(ctx, db, storage, videoID, thumbnailKey, tmpThumbPath, "image/jpeg"); err != nil {
 		slog.Error("thumbnail: failed to upload", "video_id", videoID, "error", err)
 		discardReplacement(ctx, db, thumbnailKey)
 		retry = true

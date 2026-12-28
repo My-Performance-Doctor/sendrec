@@ -28,7 +28,10 @@ function uploadWithProgress(
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);
     xhr.setRequestHeader("Content-Type", contentType);
-    if (immutable) xhr.setRequestHeader("If-None-Match", "*");
+    if (immutable) {
+      xhr.setRequestHeader("If-None-Match", "*");
+      xhr.setRequestHeader("Cache-Control", "private, no-store");
+    }
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) {
         onProgress(Math.round((e.loaded / e.total) * 100));

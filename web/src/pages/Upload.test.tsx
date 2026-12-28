@@ -385,6 +385,7 @@ describe("Upload", () => {
       send=vi.fn().mockImplementation(()=>{
         puts++;
         expect(this.setRequestHeader).toHaveBeenCalledWith("If-None-Match","*");
+        expect(this.setRequestHeader).toHaveBeenCalledWith("Cache-Control", "private, no-store");
         this.status=500;this.onload?.();
       });
     }

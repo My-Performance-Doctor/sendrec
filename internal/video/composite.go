@@ -264,7 +264,7 @@ func CompositeWithWebcam(ctx context.Context, db database.DBTX, storage ObjectSt
 		setReadyFallback()
 		return
 	}
-	if err := storage.UploadFile(ctx, outputKey, tmpOutputPath, outputType); err != nil {
+	if err := uploadDerivative(ctx, db, storage, videoID, outputKey, tmpOutputPath, outputType); err != nil {
 		slog.Error("composite: failed to upload composited video", "video_id", videoID, "error", err)
 		discardReplacement(ctx, db, outputKey)
 		setReadyFallback()

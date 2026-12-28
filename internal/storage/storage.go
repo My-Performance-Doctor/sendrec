@@ -87,7 +87,7 @@ func (s *Storage) GenerateUploadURL(ctx context.Context, key string, contentType
 }
 
 // GenerateImmutableUploadURL binds a write-once condition into the signature.
-// The caller must send If-None-Match: *; omitting it invalidates the signature.
+// The caller must send both If-None-Match and Cache-Control as signed.
 func (s *Storage) GenerateImmutableUploadURL(ctx context.Context, key string, contentType string, contentLength int64, expiry time.Duration) (string, error) {
 	return s.generateUploadURL(ctx, key, contentType, contentLength, expiry, true)
 }
@@ -103,6 +103,7 @@ func (s *Storage) generateUploadURL(ctx context.Context, key string, contentType
 	}
 	if immutable {
 		input.IfNoneMatch = aws.String("*")
+		input.CacheControl = aws.String(PrivateCache)
 	}
 	if s.uploadLimit() > 0 && contentLength > s.uploadLimit() {
 		return "", fmt.Errorf("file too large: %d > %d", contentLength, s.uploadLimit())
@@ -115,8 +116,8 @@ func (s *Storage) generateUploadURL(ctx context.Context, key string, contentType
 		return "", fmt.Errorf("presign upload: %w", err)
 	}
 
-	if immutable && req.SignedHeader.Get("If-None-Match") != "*" {
-		return "", errors.New("write-once upload condition was not signed")
+	if immutable && (req.SignedHeader.Get("If-None-Match") != "*" || req.SignedHeader.Get("Cache-Control") != PrivateCache) {
+		return "", errors.New("required upload headers were not signed")
 	}
 	return req.URL, nil
 }
@@ -156,11 +157,22 @@ func sanitizeFilename(name string) string {
 }
 
 func (s *Storage) GenerateDownloadURLWithDisposition(ctx context.Context, key string, filename string, expiry time.Duration) (string, error) {
+	return s.generateDownloadURLWithDisposition(ctx, key, filename, expiry, nil)
+}
+
+// GenerateDownloadURLWithDispositionNoStore signs both attachment disposition
+// and a Cache-Control override in one signature.
+func (s *Storage) GenerateDownloadURLWithDispositionNoStore(ctx context.Context, key string, filename string, expiry time.Duration) (string, error) {
+	return s.generateDownloadURLWithDisposition(ctx, key, filename, expiry, aws.String("private, no-store"))
+}
+
+func (s *Storage) generateDownloadURLWithDisposition(ctx context.Context, key string, filename string, expiry time.Duration, cacheControl *string) (string, error) {
 	disposition := fmt.Sprintf(`attachment; filename="%s"`, sanitizeFilename(filename))
 	req, err := s.presigner.PresignGetObject(ctx, &s3.GetObjectInput{
 		Bucket:                     aws.String(s.bucket),
 		Key:                        aws.String(key),
 		ResponseContentDisposition: aws.String(disposition),
+		ResponseCacheControl:       cacheControl,
 	}, s3.WithPresignExpires(expiry))
 	if err != nil {
 		return "", fmt.Errorf("presign download: %w", err)
@@ -331,6 +343,15 @@ func (s *Storage) DownloadToFile(ctx context.Context, key string, destPath strin
 	return nil
 }
 
+const PrivateCache = "private, no-store"
+
+type privateCacheKey struct{}
+
+// WithPrivateCache marks a worker output whose recording has a private delivery policy.
+func WithPrivateCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, privateCacheKey{}, true)
+}
+
 func (s *Storage) UploadFile(ctx context.Context, key string, filePath string, contentType string) error {
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -338,11 +359,16 @@ func (s *Storage) UploadFile(ctx context.Context, key string, filePath string, c
 	}
 	defer func() { _ = f.Close() }()
 
+	var cacheControl *string
+	if ctx.Value(privateCacheKey{}) == true {
+		cacheControl = aws.String(PrivateCache)
+	}
 	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket:      aws.String(s.bucket),
-		Key:         aws.String(key),
-		Body:        f,
-		ContentType: aws.String(contentType),
+		CacheControl: cacheControl,
+		Bucket:       aws.String(s.bucket),
+		Key:          aws.String(key),
+		Body:         f,
+		ContentType:  aws.String(contentType),
 	})
 	if err != nil {
 		return fmt.Errorf("upload file %s: %w", key, err)

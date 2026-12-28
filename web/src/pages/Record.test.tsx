@@ -1188,7 +1188,10 @@ describe("Record", () => {
       class FlakyXHR extends MockXHR {
         send = vi.fn().mockImplementation(function (this: FlakyXHR, body: Blob) {
           calls++;
-          if (managed) expect(this.setRequestHeader).toHaveBeenCalledWith("If-None-Match", "*");
+          if (managed) {
+            expect(this.setRequestHeader).toHaveBeenCalledWith("If-None-Match", "*");
+            expect(this.setRequestHeader).toHaveBeenCalledWith("Cache-Control", "private, no-store");
+          }
           sentBodies.push(body);
           this.status = calls === 1 ? 500 : 200;
           if (this.onload) this.onload();

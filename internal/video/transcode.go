@@ -183,7 +183,7 @@ func publishConversion(ctx context.Context, db database.DBTX, storage ObjectStor
 		slog.Error(job+": failed to record output", "video_id", videoID, "error", err)
 		return false, err
 	}
-	if err := storage.UploadFile(ctx, newFileKey, outputPath, "video/mp4"); err != nil {
+	if err := uploadDerivative(ctx, db, storage, videoID, newFileKey, outputPath, "video/mp4"); err != nil {
 		slog.Error(job+": failed to upload", "video_id", videoID, "error", err)
 		discardReplacement(ctx, db, newFileKey)
 		return false, err
