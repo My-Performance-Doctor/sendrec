@@ -212,7 +212,7 @@ func (h *Handler) GetPlaylist(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.db.Query(r.Context(),
 		`SELECT v.id, v.title, v.duration, v.share_token, v.status, v.created_at,
-		        v.thumbnail_key, pv.position
+		        v.thumbnail_key, pv.position, EXISTS(SELECT 1 FROM mpd_video_state s WHERE s.video_id=v.id)
 		 FROM playlist_videos pv
 		 JOIN videos v ON v.id = pv.video_id AND v.status != 'deleted'
 		 WHERE pv.playlist_id = $1
@@ -231,14 +231,18 @@ func (h *Handler) GetPlaylist(w http.ResponseWriter, r *http.Request) {
 		var v playlistVideo
 		var videoCreatedAt time.Time
 		var thumbnailKey *string
-		if err := rows.Scan(&v.ID, &v.Title, &v.Duration, &v.ShareToken, &v.Status, &videoCreatedAt, &thumbnailKey, &v.Position); err != nil {
+		var managed bool
+		if err := rows.Scan(&v.ID, &v.Title, &v.Duration, &v.ShareToken, &v.Status, &videoCreatedAt, &thumbnailKey, &v.Position, &managed); err != nil {
 			httputil.WriteError(w, http.StatusInternalServerError, "failed to scan playlist video")
 			return
 		}
 		v.CreatedAt = videoCreatedAt.Format(time.RFC3339)
 		v.ShareURL = WatchLink(h.baseURL, v.ShareToken)
+		if managed {
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
 		if thumbnailKey != nil {
-			thumbURL, err := h.storage.GenerateDownloadURL(r.Context(), *thumbnailKey, 1*time.Hour)
+			thumbURL, err := h.storage.GenerateDownloadURL(knownMPDObject(r.Context(), *thumbnailKey, managed), *thumbnailKey, 1*time.Hour)
 			if err == nil {
 				v.ThumbnailURL = &thumbURL
 			}

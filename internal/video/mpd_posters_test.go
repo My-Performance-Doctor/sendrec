@@ -319,12 +319,12 @@ func TestMPDPostersPresignNoStoreForBothRoutes(t *testing.T) {
 		t.Fatalf("expected a playback poster and captions, status %d", detail.Code)
 	}
 	checkOverride(*playback.PosterURL, "private, no-store")
-	checkOverride(*playback.TranscriptURL, "")
+	checkOverride(*playback.TranscriptURL, "private, no-store")
 
 	token := strings.TrimPrefix(playback.VideoURL, a.h.baseURL+mpdStablePlaybackPath)
 	redirect := stableGet(a, token)
 	if redirect.Code != 302 || redirect.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("expected a no-store stable redirect, status %d", redirect.Code)
 	}
-	checkOverride(redirect.Header().Get("Location"), "")
+	checkOverride(redirect.Header().Get("Location"), "private, no-store")
 }

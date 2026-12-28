@@ -448,6 +448,188 @@
       ],
       "title": "Playback",
       "type": "object"
+    },
+    "ResultAssets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "videoId": {
+          "format": "uuid",
+          "title": "Videoid",
+          "type": "string"
+        },
+        "mediaVersion": {
+          "minimum": 1,
+          "title": "Mediaversion",
+          "type": "integer"
+        },
+        "assetId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "videoId",
+        "mediaVersion",
+        "assetId"
+      ]
+    },
+    "ResultAuthorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "videoId": {
+          "format": "uuid",
+          "title": "Videoid",
+          "type": "string"
+        },
+        "mediaVersion": {
+          "minimum": 1,
+          "title": "Mediaversion",
+          "type": "integer"
+        },
+        "assetId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "grantId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "approvalId": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "videoId",
+        "mediaVersion",
+        "assetId",
+        "grantId",
+        "approvalId"
+      ]
+    },
+    "ResultPlaybackRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "videoId": {
+          "format": "uuid",
+          "title": "Videoid",
+          "type": "string"
+        },
+        "mediaVersion": {
+          "minimum": 1,
+          "title": "Mediaversion",
+          "type": "integer"
+        },
+        "assetId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "grantId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "approvalId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "expiresAt": {
+          "format": "date-time",
+          "title": "Expiresat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "videoId",
+        "mediaVersion",
+        "assetId",
+        "grantId",
+        "approvalId",
+        "expiresAt"
+      ]
+    },
+    "ResultPlayback": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "videoId": {
+          "format": "uuid",
+          "title": "Videoid",
+          "type": "string"
+        },
+        "mediaVersion": {
+          "minimum": 1,
+          "title": "Mediaversion",
+          "type": "integer"
+        },
+        "contentType": {
+          "const": "video/mp4",
+          "title": "Contenttype",
+          "type": "string"
+        },
+        "videoUrl": {
+          "type": "string",
+          "pattern": "^https://[A-Za-z0-9.:-]+/api/mpd/playback/result/[0-9a-f]{64}$"
+        },
+        "expiresAt": {
+          "format": "date-time",
+          "title": "Expiresat",
+          "type": "string"
+        },
+        "durationSeconds": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Durationseconds"
+        },
+        "posterUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^https://[A-Za-z0-9.:-]+/api/mpd/playback/result/[0-9a-f]{64}$"
+        },
+        "transcriptUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^https://[A-Za-z0-9.:-]+/api/mpd/playback/result/[0-9a-f]{64}$"
+        },
+        "assetId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "grantId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "approvalId": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "videoId",
+        "mediaVersion",
+        "contentType",
+        "videoUrl",
+        "expiresAt",
+        "durationSeconds",
+        "posterUrl",
+        "transcriptUrl",
+        "assetId",
+        "grantId",
+        "approvalId"
+      ]
     }
   },
   "examples": {
@@ -553,6 +735,39 @@
         "durationSeconds": 100,
         "watchedShare": 0.8
       }
+    },
+    "resultAssets": {
+      "videoId": "11111111-1111-4111-8111-111111111111",
+      "mediaVersion": 1,
+      "assetId": "abababababababababababababababababababababababababababababababab"
+    },
+    "resultAuthorization": {
+      "videoId": "11111111-1111-4111-8111-111111111111",
+      "mediaVersion": 1,
+      "assetId": "abababababababababababababababababababababababababababababababab",
+      "grantId": "22222222-2222-4222-8222-222222222222",
+      "approvalId": "33333333-3333-4333-8333-333333333333"
+    },
+    "resultPlaybackRequest": {
+      "videoId": "11111111-1111-4111-8111-111111111111",
+      "mediaVersion": 1,
+      "assetId": "abababababababababababababababababababababababababababababababab",
+      "grantId": "22222222-2222-4222-8222-222222222222",
+      "approvalId": "33333333-3333-4333-8333-333333333333",
+      "expiresAt": "2030-01-01T00:15:00Z"
+    },
+    "resultPlayback": {
+      "videoId": "11111111-1111-4111-8111-111111111111",
+      "mediaVersion": 1,
+      "contentType": "video/mp4",
+      "videoUrl": "https://sendrec.example.test/api/mpd/playback/result/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "expiresAt": "2030-01-01T00:15:00Z",
+      "durationSeconds": 42,
+      "posterUrl": "https://sendrec.example.test/api/mpd/playback/result/efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+      "transcriptUrl": null,
+      "assetId": "abababababababababababababababababababababababababababababababab",
+      "grantId": "22222222-2222-4222-8222-222222222222",
+      "approvalId": "33333333-3333-4333-8333-333333333333"
     }
   },
   "mutationHeaders": {

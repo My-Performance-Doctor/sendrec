@@ -45,7 +45,7 @@ func (r refusingIdentity) ValidateSession(context.Context, string) (*mpd.Princip
 
 type recordingObjectGrant struct {
 	key, content, method string
-	immutable            bool
+	immutable, noStore   bool
 	expires              time.Time
 }
 type recordingHTTPStorage struct {
@@ -56,22 +56,28 @@ type recordingHTTPStorage struct {
 	headError error
 }
 
-func (s *recordingHTTPStorage) grant(key, content, method string, expiry time.Duration, immutable bool) string {
+func (s *recordingHTTPStorage) grant(key, content, method string, expiry time.Duration, immutable, noStore bool) string {
 	proof := randomProof()
 	s.mu.Lock()
-	s.grants[proof] = recordingObjectGrant{key, content, method, immutable, time.Now().Add(expiry)}
+	s.grants[proof] = recordingObjectGrant{key, content, method, immutable, noStore, time.Now().Add(expiry)}
 	s.mu.Unlock()
 	return s.origin + "/objects/" + proof
 }
 func (s *recordingHTTPStorage) GenerateUploadURL(_ context.Context, key, content string, _ int64, expiry time.Duration) (string, error) {
-	return s.grant(key, content, "PUT", expiry, false), nil
+	return s.grant(key, content, "PUT", expiry, false, false), nil
 }
 func (s *recordingHTTPStorage) GenerateImmutableUploadURL(_ context.Context, key, content string, _ int64, expiry time.Duration) (string, error) {
-	return s.grant(key, content, "PUT", expiry, true), nil
+	return s.grant(key, content, "PUT", expiry, true, false), nil
 }
 func (s *recordingHTTPStorage) GenerateDownloadURL(_ context.Context, key string, expiry time.Duration) (string, error) {
-	return s.grant(key, "", "GET", expiry, false), nil
+	return s.grant(key, "", "GET", expiry, false, false), nil
 }
+
+// Route private responses through this test server, with the cache policy requested by the signer.
+func (s *recordingHTTPStorage) GenerateDownloadURLNoStore(_ context.Context, key string, expiry time.Duration) (string, error) {
+	return s.grant(key, "", "GET", expiry, false, true), nil
+}
+
 func (s *recordingHTTPStorage) HeadObject(_ context.Context, key string) (int64, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -97,7 +103,7 @@ func (s *recordingHTTPStorage) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if r.Method == "PUT" {
-		if grant.immutable && r.Header.Get("If-None-Match") != "*" {
+		if grant.immutable && (r.Header.Get("If-None-Match") != "*" || r.Header.Get("Cache-Control") != "private, no-store") {
 			w.WriteHeader(403)
 			return
 		}
@@ -128,6 +134,9 @@ func (s *recordingHTTPStorage) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		w.WriteHeader(404)
 		return
+	}
+	if grant.noStore {
+		w.Header().Set("Cache-Control", "private, no-store")
 	}
 	_, _ = io.WriteString(w, body)
 }
@@ -230,7 +239,7 @@ func TestMPDStandaloneRecordingClientHTTP(t *testing.T) {
 			createBody := fmt.Sprintf(`{"title":"Synthetic","duration":10,"fileSize":%d,"contentType":%q}`, len(body), format)
 			call("POST", "/api/videos", createBody, "", 401)
 			created := call("POST", "/api/videos", createBody, "synthetic-staff", 201)
-			if headers, ok := created["uploadHeaders"].(map[string]any); !ok || headers["If-None-Match"] != "*" {
+			if headers, ok := created["uploadHeaders"].(map[string]any); !ok || headers["If-None-Match"] != "*" || headers["Cache-Control"] != "private, no-store" {
 				t.Fatal("managed conditional header absent", created)
 			}
 			if created["managed"] != true || created["mediaVersion"] != float64(1) || created["published"] != false {
@@ -272,6 +281,7 @@ func TestMPDStandaloneRecordingClientHTTP(t *testing.T) {
 			put, _ := http.NewRequest("PUT", renewed["uploadUrl"].(string), strings.NewReader(body))
 			put.Header.Set("Content-Type", format)
 			put.Header.Set("If-None-Match", "*")
+			put.Header.Set("Cache-Control", "private, no-store")
 			uploaded, err := server.Client().Do(put)
 			if err != nil {
 				t.Fatal(err)
@@ -280,7 +290,7 @@ func TestMPDStandaloneRecordingClientHTTP(t *testing.T) {
 			if uploaded.StatusCode != 204 {
 				t.Fatal("synthetic object upload failed")
 			}
-			if headers, ok := renewed["uploadHeaders"].(map[string]any); !ok || headers["If-None-Match"] != "*" {
+			if headers, ok := renewed["uploadHeaders"].(map[string]any); !ok || headers["If-None-Match"] != "*" || headers["Cache-Control"] != "private, no-store" {
 				t.Fatal("renewal conditional header absent")
 			}
 			// Existing inconsistent content must stop recovery instead of inviting overwrite.
@@ -302,6 +312,7 @@ func TestMPDStandaloneRecordingClientHTTP(t *testing.T) {
 				request.Header.Set("Content-Type", format)
 				if condition != "" {
 					request.Header.Set("If-None-Match", condition)
+					request.Header.Set("Cache-Control", "private, no-store")
 				}
 				response, err := server.Client().Do(request)
 				if err != nil {
@@ -412,6 +423,9 @@ func TestMPDStandaloneRecordingClientHTTP(t *testing.T) {
 			_ = response.Body.Close()
 			if response.StatusCode != 200 || string(downloaded) != body {
 				t.Fatal("protected preview did not return uploaded bytes")
+			}
+			if got := response.Header.Get("Cache-Control"); got != "private, no-store" {
+				t.Fatalf("protected preview cache policy: %q", got)
 			}
 			session := call("POST", "/api/mpd/preview/playback/session", `{}`, previewToken, 201)
 			call("POST", "/api/mpd/preview/playback/start", fmt.Sprintf(`{"playbackSessionId":%q,"playing":true,"previousTime":0,"currentTime":0.5,"elapsedMilliseconds":500}`, session["playbackSessionId"]), previewToken, 204)

@@ -186,6 +186,7 @@ export function SharingSection({
     try {
       const result = await apiFetch<{
         uploadUrl: string;
+        uploadHeaders?: Record<string, string>;
         thumbnailKey: string;
         mediaVersion: number;
       }>(`/api/videos/${video.id}/thumbnail`, {
@@ -198,7 +199,7 @@ export function SharingSection({
       if (!result) return;
       const uploadResp = await fetch(result.uploadUrl, {
         method: "PUT",
-        headers: { "Content-Type": file.type },
+        headers: { "Content-Type": file.type, ...result.uploadHeaders },
         body: file,
       });
       if (!uploadResp.ok) {

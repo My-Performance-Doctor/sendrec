@@ -81,7 +81,9 @@ func checkPrivatePlayback(t *testing.T, format string, channels int) {
 	}
 	put := httptest.NewRequest("PUT", video.UploadURL, bytes.NewReader(data))
 	put.Header.Set("Content-Type", contentType)
-	put.Header.Set("If-None-Match", video.UploadHeaders["If-None-Match"])
+	for name, value := range video.UploadHeaders {
+		put.Header.Set(name, value)
+	}
 	uploaded := httptest.NewRecorder()
 	objects.ServeHTTP(uploaded, put)
 	if uploaded.Code != 204 {
@@ -135,6 +137,9 @@ func checkPrivatePlayback(t *testing.T, format string, channels int) {
 	objects.ServeHTTP(download, httptest.NewRequest("GET", redirect.Header().Get("Location"), nil))
 	if download.Code != 200 {
 		t.Fatalf("fetch converted recording: status %d", download.Code)
+	}
+	if got := download.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("private playback cache policy: %q", got)
 	}
 	file := t.TempDir() + "/delivered.mp4"
 	if err := os.WriteFile(file, download.Body.Bytes(), 0600); err != nil {

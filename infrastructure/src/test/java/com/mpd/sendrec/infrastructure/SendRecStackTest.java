@@ -325,6 +325,20 @@ class SendRecStackTest {
     assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdImportOwnerUserId", "11111111-2222-4333-8444-555555555555")));
   }
 
+  @Test void resultDeliveryUsesASeparateSecretAndTheEventReceiverOrigin() {
+    Map<String, Object> context = activation("https://staff.example.test");
+    String off = Template.fromStack(stack(context)).findResources("AWS::ECS::TaskDefinition").toString();
+    assertFalse(off.contains("MPD_RESULT_AUTHORITY"));
+    context.put("mpdResultDelivery", true);
+    String on = Template.fromStack(stack(context)).findResources("AWS::ECS::TaskDefinition").toString();
+    assertTrue(on.contains("Name=MPD_RESULT_AUTHORITY_TOKEN"));
+    assertTrue(on.contains("Name=MPD_RESULT_AUTHORITY_ORIGIN, Value=https://api.example.test}"));
+    context.put("MPD_EVENT_RECEIVER_URL", "http://unsafe.example.test/hook");
+    assertThrows(IllegalArgumentException.class, () -> stack(context));
+    assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdResultDelivery", true)));
+    assertThrows(IllegalArgumentException.class, () -> stack(Map.of("mpdResultDelivery", "yes")));
+  }
+
   @Test void legacyPublicationNeedsAnExplicitOperatorSecretBinding() {
     Map<String, Object> context = activation("https://staff.example.test");
     String off = Template.fromStack(stack(context)).findResources("AWS::ECS::TaskDefinition").toString();

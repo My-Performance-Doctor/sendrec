@@ -347,9 +347,9 @@ func TestGetPlaylist_Success(t *testing.T) {
 	thumbKey := "recordings/user1/thumb.jpg"
 	mock.ExpectQuery(`SELECT v\.id, v\.title, v\.duration, v\.share_token, v\.status, v\.created_at`).
 		WithArgs("playlist-1").
-		WillReturnRows(pgxmock.NewRows([]string{"id", "title", "duration", "share_token", "status", "created_at", "thumbnail_key", "position"}).
-			AddRow("video-1", "First Video", 120, "dg82ewfrwhb87cq4", "ready", now, &thumbKey, 0).
-			AddRow("video-2", "Second Video", 60, "vtoken2", "ready", now, (*string)(nil), 1))
+		WillReturnRows(pgxmock.NewRows([]string{"id", "title", "duration", "share_token", "status", "created_at", "thumbnail_key", "position", "managed"}).
+			AddRow("video-1", "First Video", 120, "dg82ewfrwhb87cq4", "ready", now, &thumbKey, 0, false).
+			AddRow("video-2", "Second Video", 60, "vtoken2", "ready", now, (*string)(nil), 1, false))
 
 	r := chi.NewRouter()
 	r.With(newAuthMiddleware()).Get("/api/playlists/{id}", handler.GetPlaylist)

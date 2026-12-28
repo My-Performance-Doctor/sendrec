@@ -423,7 +423,7 @@ func (h *Handler) UploadTranscript(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusInternalServerError, "could not store transcript")
 		return
 	}
-	if err := h.uploadTranscriptVTT(r.Context(), transcriptKey, segmentsToVTT(segments)); err != nil {
+	if err := h.uploadTranscriptVTT(r.Context(), videoID, transcriptKey, segmentsToVTT(segments)); err != nil {
 		discardReplacement(r.Context(), h.db, transcriptKey)
 		httputil.WriteError(w, http.StatusInternalServerError, "could not store transcript")
 		return
@@ -453,7 +453,7 @@ func (h *Handler) UploadTranscript(w http.ResponseWriter, r *http.Request) {
 // uploadTranscriptVTT writes the VTT to a temp file and uploads it, mirroring
 // how processTranscription and trim store artifacts (ObjectStorage exposes
 // only UploadFile, not a bytes upload).
-func (h *Handler) uploadTranscriptVTT(ctx context.Context, key, vtt string) error {
+func (h *Handler) uploadTranscriptVTT(ctx context.Context, videoID, key, vtt string) error {
 	tmp, err := os.CreateTemp("", "sendrec-upload-vtt-*.vtt")
 	if err != nil {
 		return err
@@ -467,5 +467,5 @@ func (h *Handler) uploadTranscriptVTT(ctx context.Context, key, vtt string) erro
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return h.storage.UploadFile(ctx, key, tmpPath, "text/vtt")
+	return uploadDerivative(ctx, h.db, h.storage, videoID, key, tmpPath, "text/vtt")
 }

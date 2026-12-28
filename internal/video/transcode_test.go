@@ -447,6 +447,8 @@ func TestTranscodeWebMAsync_UploadFailureConsumesBudget(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO retired_objects`).
 		WithArgs(pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
+	mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM mpd_video_state WHERE video_id=\$1\)`).
+		WithArgs("video-1").WillReturnRows(pgxmock.NewRows([]string{"managed"}).AddRow(false))
 	mock.ExpectExec(`INSERT INTO retired_objects \(key, delete_after\) VALUES \(\$1, now\(\)\)`).
 		WithArgs(pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
@@ -478,6 +480,8 @@ func TestTranscodeWebMAsync_DBUpdateFailureConsumesBudget(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO retired_objects`).
 		WithArgs(pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
+	mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM mpd_video_state WHERE video_id=\$1\)`).
+		WithArgs("video-1").WillReturnRows(pgxmock.NewRows([]string{"managed"}).AddRow(false))
 	mock.ExpectQuery(`WITH held AS`).
 		WithArgs("video-1", "recordings/user/video.webm", pgxmock.AnyArg(), pgxmock.AnyArg()).
 		WillReturnError(errors.New("deadlock detected"))
@@ -515,6 +519,8 @@ func TestNormalizeVideoAsync_UploadFailureConsumesBudget(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO retired_objects`).
 		WithArgs(pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
+	mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM mpd_video_state WHERE video_id=\$1\)`).
+		WithArgs("video-1").WillReturnRows(pgxmock.NewRows([]string{"managed"}).AddRow(false))
 	mock.ExpectExec(`INSERT INTO retired_objects \(key, delete_after\) VALUES \(\$1, now\(\)\)`).
 		WithArgs(pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
@@ -574,6 +580,8 @@ func TestNormalizeVideoAsync_DBUpdateFailureConsumesBudget(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO retired_objects`).
 		WithArgs(pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
+	mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM mpd_video_state WHERE video_id=\$1\)`).
+		WithArgs("video-1").WillReturnRows(pgxmock.NewRows([]string{"managed"}).AddRow(false))
 	mock.ExpectQuery(`WITH held AS`).
 		WithArgs("video-1", "recordings/user/video.mp4", pgxmock.AnyArg(), pgxmock.AnyArg()).
 		WillReturnError(errors.New("deadlock detected"))

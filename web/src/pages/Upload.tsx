@@ -196,7 +196,10 @@ export function Upload() {
           const xhr = new XMLHttpRequest();
           xhr.open("PUT", result.uploadUrl);
           xhr.setRequestHeader("Content-Type", fileContentType);
-          if (result.managed) xhr.setRequestHeader("If-None-Match", "*");
+          if (result.managed) {
+            xhr.setRequestHeader("If-None-Match", "*");
+            xhr.setRequestHeader("Cache-Control", "private, no-store");
+          }
           xhr.upload.onprogress = (e) => {
             if (e.lengthComputable) {
               setProgress(20 + Math.round((e.loaded / e.total) * 60));

@@ -698,7 +698,7 @@ func TestImmutableUploadSignsRequiredConditionAndCannotOverwrite(t *testing.T) {
 		for _, name := range signed {
 			hasCondition = hasCondition || name == "if-none-match"
 		}
-		if !hasCondition || r.Header.Get("If-None-Match") != "*" {
+		if !hasCondition || r.Header.Get("If-None-Match") != "*" || r.Header.Get("Cache-Control") != "private, no-store" {
 			w.WriteHeader(403)
 			return
 		}
@@ -726,7 +726,7 @@ func TestImmutableUploadSignsRequiredConditionAndCannotOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(parsed.Query().Get("X-Amz-SignedHeaders"), "if-none-match") {
+	if !strings.Contains(parsed.Query().Get("X-Amz-SignedHeaders"), "cache-control") || !strings.Contains(parsed.Query().Get("X-Amz-SignedHeaders"), "if-none-match") {
 		t.Fatal("write-once condition not signed")
 	}
 	for _, tc := range []struct {
@@ -737,6 +737,7 @@ func TestImmutableUploadSignsRequiredConditionAndCannotOverwrite(t *testing.T) {
 		req.Header.Set("Content-Type", "video/mp4")
 		if tc.condition != "" {
 			req.Header.Set("If-None-Match", tc.condition)
+			req.Header.Set("Cache-Control", "private, no-store")
 		}
 		response, err := server.Client().Do(req)
 		if err != nil {

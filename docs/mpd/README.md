@@ -33,7 +33,7 @@ COMMIT;
 | Password | `PUT /api/videos/{id}/password`, existing password request | `manageOwn` or `manageWorkspace` |
 | Publish | `PUT /api/videos/{id}/publication`, mediaVersion and published | `manageOwn` or `manageWorkspace` |
 
-Upload bytes go directly to storage. PUT links retain their bounded 30-minute lifetime. Managed uploads require the signed `If-None-Match: *` header, so a retained link cannot replace an existing object. See [AWS conditional-write semantics](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html). An upload renewal can return `uploaded: true` after checking the stored size and content type. The client then finalizes that recording without another PUT. Finalization retries preserve the first accepted result. Clients renew the camera link after a slow screen upload and retain the take, pending recording ID and upload progress through authorization/network failure. Signing in through another tab then retrying recovers the original take. Only intentional discard deletes it.
+Upload bytes go directly to storage. PUT links retain their bounded 30-minute lifetime. Managed uploads require the signed `If-None-Match: *` and `Cache-Control: private, no-store` headers. Send every `uploadHeaders` entry on initial and renewed uploads, including webcam and custom thumbnail writes. A retained link cannot replace an existing object. See [AWS conditional-write semantics](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html). An upload renewal can return `uploaded: true` after checking the stored size and content type. The client then finalizes that recording without another PUT. Finalization retries preserve the first accepted result. Clients renew the camera link after a slow screen upload and retain the take, pending recording ID and upload progress through authorization/network failure. Signing in through another tab then retrying recovers the original take. Only intentional discard deletes it.
 
 Managed recordings start unpublished. The standalone UI offers a private preview and publication controls; it disables copy/share until publication succeeds. The configured password policy applies before publication. Removing a password unpublishes the recording. A media-changing edit advances its version and unpublishes it again. When mpd-api claims a recording it applies the patient's password policy and publishes through the adapter API itself, so a client in the results workflow never publishes.
 
@@ -90,7 +90,11 @@ The `200` response carries `Cache-Control: no-store` and `{"posters":[{"videoId"
 
 Malformed requests get `400 invalid poster request`. Authentication and limits answer as for playback. A failed lookup or signing call gets `503 media unavailable`.
 
-Both service routes sign their poster links with S3's `response-cache-control` override. The image response carries `Cache-Control: private, no-store`. The captions and video object links use their existing signing rules.
+Managed poster, video, caption and authorised attachment signatures request the S3 `response-cache-control` override. Verify `Cache-Control: private, no-store` on both full and partial object reads. Earlier objects need a separate metadata check.
+
+### Controlled result delivery
+
+Recordings explicitly admitted to [controlled result delivery](result-delivery.md) use a separate contract. The earlier playback and poster endpoints exclude these recordings. Every new request to the controlled reader rechecks access and serves bytes without redirecting to a storage URL.
 
 ### Stable playback URL
 

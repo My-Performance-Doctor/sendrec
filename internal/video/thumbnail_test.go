@@ -136,9 +136,9 @@ func TestUploadThumbnail_ValidJPEG(t *testing.T) {
 	videoID := "video-thumb-1"
 	shareToken := "abc123thumb"
 
-	mock.ExpectQuery(`SELECT `+regexp.QuoteMeta(recordingAssetStem)+`, user_id, media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
+	mock.ExpectQuery(`SELECT `+regexp.QuoteMeta(recordingAssetStem)+`, user_id, media_version, EXISTS\(SELECT 1 FROM mpd_video_state WHERE video_id=videos.id\) FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
 		WithArgs(videoID, testUserID).
-		WillReturnRows(pgxmock.NewRows([]string{"share_token", "user_id", "media_version"}).AddRow(shareToken, testUserID, 0))
+		WillReturnRows(pgxmock.NewRows([]string{"share_token", "user_id", "media_version", "managed"}).AddRow(shareToken, testUserID, 0, false))
 
 	mock.ExpectExec(`INSERT INTO retired_objects`).WithArgs(pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
@@ -187,9 +187,9 @@ func TestUploadThumbnail_ValidPNG(t *testing.T) {
 	videoID := "video-thumb-2"
 	shareToken := "def456thumb"
 
-	mock.ExpectQuery(`SELECT `+regexp.QuoteMeta(recordingAssetStem)+`, user_id, media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
+	mock.ExpectQuery(`SELECT `+regexp.QuoteMeta(recordingAssetStem)+`, user_id, media_version, EXISTS\(SELECT 1 FROM mpd_video_state WHERE video_id=videos.id\) FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
 		WithArgs(videoID, testUserID).
-		WillReturnRows(pgxmock.NewRows([]string{"share_token", "user_id", "media_version"}).AddRow(shareToken, testUserID, 0))
+		WillReturnRows(pgxmock.NewRows([]string{"share_token", "user_id", "media_version", "managed"}).AddRow(shareToken, testUserID, 0, false))
 
 	mock.ExpectExec(`INSERT INTO retired_objects`).WithArgs(pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
@@ -238,9 +238,9 @@ func TestUploadThumbnail_ValidWebP(t *testing.T) {
 	videoID := "video-thumb-3"
 	shareToken := "ghi789thumb"
 
-	mock.ExpectQuery(`SELECT `+regexp.QuoteMeta(recordingAssetStem)+`, user_id, media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
+	mock.ExpectQuery(`SELECT `+regexp.QuoteMeta(recordingAssetStem)+`, user_id, media_version, EXISTS\(SELECT 1 FROM mpd_video_state WHERE video_id=videos.id\) FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
 		WithArgs(videoID, testUserID).
-		WillReturnRows(pgxmock.NewRows([]string{"share_token", "user_id", "media_version"}).AddRow(shareToken, testUserID, 0))
+		WillReturnRows(pgxmock.NewRows([]string{"share_token", "user_id", "media_version", "managed"}).AddRow(shareToken, testUserID, 0, false))
 
 	mock.ExpectExec(`INSERT INTO retired_objects`).WithArgs(pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
@@ -343,7 +343,7 @@ func TestUploadThumbnail_VideoNotFound(t *testing.T) {
 
 	handler := NewHandler(mock, &mockStorage{}, testBaseURL, 0, 0, 0, 0, testJWTSecret, false)
 
-	mock.ExpectQuery(`SELECT `+regexp.QuoteMeta(recordingAssetStem)+`, user_id, media_version FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
+	mock.ExpectQuery(`SELECT `+regexp.QuoteMeta(recordingAssetStem)+`, user_id, media_version, EXISTS\(SELECT 1 FROM mpd_video_state WHERE video_id=videos.id\) FROM videos WHERE id = \$1 AND user_id = \$2 AND organization_id IS NULL AND status = 'ready'`).
 		WithArgs("nonexistent-video", testUserID).
 		WillReturnError(pgx.ErrNoRows)
 

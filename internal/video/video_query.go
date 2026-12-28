@@ -281,7 +281,8 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 	_, managedRequest := mpd.PrincipalFromContext(r.Context())
 	if managedRequest {
-		baseQuery = strings.Replace(baseQuery, " FROM videos v", ", ms.published, ms.media_version FROM videos v LEFT JOIN mpd_video_state ms ON ms.video_id=v.id AND ms.deleted_at IS NULL", 1)
+		w.Header().Set("Cache-Control", "private, no-store")
+		baseQuery = strings.Replace(baseQuery, " FROM videos v", ", ms.published, ms.media_version, ms.result_policy IS NOT DISTINCT FROM 'exclusive' FROM videos v LEFT JOIN mpd_video_state ms ON ms.video_id=v.id AND ms.deleted_at IS NULL", 1)
 	}
 	var args []any
 	paramIdx := 1
@@ -342,10 +343,11 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		var tagsJSON string
 		var playlistsJSON string
 		scanArgs := []any{&item.ID, &item.Title, &item.Status, &item.Duration, &item.ShareToken, &createdAt, &shareExpiresAt, &item.ViewCount, &item.UniqueViewCount, &thumbnailKey, &sharePassword, &item.CommentMode, &item.CommentCount, &item.TranscriptStatus, &item.ViewNotification, &item.DownloadEnabled, &item.CtaText, &item.CtaUrl, &item.EmailGateEnabled, &item.SummaryStatus, &item.DocumentStatus, &item.SuggestedTitle, &item.FolderID, &item.TranscriptionLanguage, &item.NoiseReduction, &item.Pinned, &item.CaptureWarning, &tagsJSON, &playlistsJSON}
+		var exclusive bool
 		var published *bool
 		var mediaVersion *int
 		if managedRequest {
-			scanArgs = append(scanArgs, &published, &mediaVersion)
+			scanArgs = append(scanArgs, &published, &mediaVersion, &exclusive)
 		}
 		if err := rows.Scan(scanArgs...); err != nil {
 			httputil.WriteError(w, http.StatusInternalServerError, "failed to scan video")
@@ -378,7 +380,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 			item.Managed = true
 			item.Published = *published
 			item.MediaVersion = *mediaVersion
-			if !item.Published {
+			if !item.Published || exclusive {
 				item.ShareURL = ""
 			}
 		}
@@ -734,6 +736,10 @@ func (h *Handler) GetTranscript(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) WatchDownload(w http.ResponseWriter, r *http.Request) {
 	shareToken := chi.URLParam(r, "shareToken")
+	if managedShare(r.Context(), shareToken) {
+		httputil.WriteError(w, http.StatusForbidden, "downloads are disabled for this video")
+		return
+	}
 
 	var title string
 	var fileKey string

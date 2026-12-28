@@ -73,6 +73,7 @@ func (h *Handler) Guard(next http.Handler) http.Handler {
 			httputil.WriteError(w, 403, "MPD capability does not permit this action")
 			return
 		}
+		w.Header().Set("Cache-Control", "private, no-store")
 		r.Header.Set("X-Organization-Id", p.OrganizationID)
 		ctx := ContextWithPrincipal(r.Context(), p)
 		ctx = auth.ContextWithOrg(ctx, p.OrganizationID, p.Capabilities.Role())

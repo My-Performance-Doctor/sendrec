@@ -7041,6 +7041,8 @@ func TestUploadTranscript_HappyPath(t *testing.T) {
 	}
 	mock.ExpectExec(`INSERT INTO retired_objects`).WithArgs(pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
+	mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM mpd_video_state WHERE video_id=\$1\)`).
+		WithArgs("video-123").WillReturnRows(pgxmock.NewRows([]string{"managed"}).AddRow(false))
 	mock.ExpectQuery(`WITH held AS .*UPDATE videos SET transcript_key = \$2, transcript_json = \$3`).
 		WithArgs(videoID, pgxmock.AnyArg(), string(segmentsJSON), 0, 1, videoID, testUserID).
 		WillReturnRows(pgxmock.NewRows([]string{"count"}).AddRow(1))

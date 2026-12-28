@@ -81,6 +81,7 @@ func writeStaffRefusal(w http.ResponseWriter, err error, denied string) {
 	writeRefusal(w, err, denied, codeDenied)
 }
 func (m *MPDMedia) Info(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	p, ok := mpd.PrincipalFromContext(r.Context())
 	if !ok {
 		httputil.WriteJSON(w, 200, map[string]any{"managed": false})
@@ -330,19 +331,19 @@ func (m *MPDMedia) PreviewMedia(w http.ResponseWriter, r *http.Request) {
 	var transcript *string
 	var expires *time.Time
 	var emailGate bool
-	if m.h.db.QueryRow(r.Context(), `SELECT file_key,transcript_key,share_expires_at,email_gate_enabled FROM videos WHERE id=$1 AND status='ready'`, id).Scan(&key, &transcript, &expires, &emailGate) != nil {
+	if m.h.db.QueryRow(r.Context(), `SELECT file_key,transcript_key,share_expires_at,email_gate_enabled FROM videos WHERE id=$1 AND status='ready' AND media_version=$2`, id, current.MediaVersion).Scan(&key, &transcript, &expires, &emailGate) != nil {
 		// Not ready yet is a passing state: the page tries again.
 		httputil.WriteJSON(w, 409, map[string]string{"error": "recording not ready", "code": codeUnavailable})
 		return
 	}
-	media, err := m.h.storage.GenerateDownloadURL(r.Context(), key, 5*time.Minute)
+	media, err := m.h.storage.GenerateDownloadURL(knownMPDObject(r.Context(), key, true), key, 5*time.Minute)
 	if err != nil {
 		httputil.WriteError(w, 503, "media unavailable")
 		return
 	}
 	var captions string
 	if transcript != nil {
-		captions, _ = m.h.storage.GenerateDownloadURL(r.Context(), *transcript, 5*time.Minute)
+		captions, _ = m.h.storage.GenerateDownloadURL(knownMPDObject(r.Context(), *transcript, true), *transcript, 5*time.Minute)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	// Each renewal, about every four minutes, carries the link's state again, so a header left open
