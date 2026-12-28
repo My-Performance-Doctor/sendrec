@@ -1,5 +1,6 @@
 package com.mpd.sendrec.infrastructure;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +30,8 @@ final class MpdIntegrationConfig {
     environment.put("MPD_WATCH_SHARE_ENABLED", String.valueOf(watchShare));
     Object legacyPublication = scope.getNode().tryGetContext("mpdLegacyPublication");
     boolean legacyEnabled = legacyPublication != null && requiredSwitch(scope, active, "mpdLegacyPublication");
+    boolean resultDelivery = scope.getNode().tryGetContext("mpdResultDelivery") != null
+        && requiredSwitch(scope, active, "mpdResultDelivery");
     if (!active) {
       if (scope.getNode().tryGetContext("mpdImportOwnerUserId") != null)
         throw new IllegalArgumentException("mpdImportOwnerUserId needs activateMpdIntegration=true");
@@ -44,6 +47,14 @@ final class MpdIntegrationConfig {
     }
     for (String name : List.of("MPD_COGNITO_CLIENT_SECRET", "MPD_SESSION_ENCRYPTION_KEY", "MPD_SERVICE_TOKEN_HASHES", "MPD_EVENT_SIGNING_KEY")) {
       secrets.put(name, Secret.fromSecretsManager(secret, name));
+    }
+    if (resultDelivery) {
+      // Pin the credential to the existing event receiver origin. The app supplies the fixed decision path.
+      URI receiver = URI.create(environment.get("MPD_EVENT_RECEIVER_URL"));
+      if (!"https".equals(receiver.getScheme()) || receiver.getHost() == null || receiver.getUserInfo() != null)
+        throw new IllegalArgumentException("Result delivery requires an HTTPS event receiver");
+      environment.put("MPD_RESULT_AUTHORITY_ORIGIN", "https://" + receiver.getAuthority());
+      secrets.put("MPD_RESULT_AUTHORITY_TOKEN", Secret.fromSecretsManager(secret, "MPD_RESULT_AUTHORITY_TOKEN"));
     }
     if (legacyEnabled) {
       secrets.put("MPD_LEGACY_PUBLICATION_TOKEN_HASHES", Secret.fromSecretsManager(secret, "MPD_LEGACY_PUBLICATION_TOKEN_HASHES"));
